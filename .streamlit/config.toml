@@ -1,0 +1,15 @@
+[server]
+address = "127.0.0.1"
+port = 8501
+headless = false
+runOnSave = true
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+primaryColor = "#2F6F6A"
+backgroundColor = "#FAF8F3"
+secondaryBackgroundColor = "#EFEAE0"
+textColor = "#26231E"
