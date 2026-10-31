@@ -11,12 +11,15 @@ This is a proof of concept, not a certified invoicing system.
 
 ## Current state
 
-The full round works against **mock** data:
+The full round works against **mock** data, and Google Calendar can be connected read-only through
+an OAuth login:
 
-**Ingest** a date range from the mock calendar → **resolve** unmatched and ambiguous nicknames →
-**generate** one draft invoice per client → **approve** to assign the final number.
+**Connect** a Google account → **add** calendar layers with strict title patterns → **fetch** and
+**ingest** matching sessions → **resolve** unmatched and ambiguous nicknames → **generate** one
+draft invoice per client → **approve** to assign the final number.
 
-Google Calendar and Proton Mail are not connected yet; those are the next milestones.
+Proton Mail is still not connected; mail drafts remain the next milestone. Google access is
+read-only and uses the `calendar.readonly` scope.
 
 ## Quick start
 
@@ -32,18 +35,29 @@ choose a passphrase. **The passphrase is never stored — losing it means losing
 
 Then, on the Overview page:
 
-1. Pick a date range (defaults to the mock calendar's span).
-2. Uncheck anything you do not want to bill, then click **Ingest selected**.
-3. Open **Inbox** to create clients for unknown names and resolve the deliberate "Anna" collision.
-4. Open **Invoices**, generate drafts, and approve one to watch the number get assigned.
+1. Pick a date range (the default is today minus the configured lookback through today plus the
+   lookahead).
+2. Click **Fetch events** to run the enabled calendar layers and their title patterns.
+3. Uncheck anything you do not want to bill, then click **Ingest selected**.
+4. Open **Inbox** to create clients for unknown names and resolve the deliberate "Anna" collision.
+5. Open **Invoices**, generate drafts, and approve one to watch the number get assigned.
+
+The default vault starts with a mock calendar layer so the demo works without credentials. To use
+Google Calendar, follow [docs/google-setup.md](docs/google-setup.md), then add a Google layer under
+**Settings → Calendar**.
 
 ## How it works
 
 - **One encrypted vault.** Everything lives in a single AES-256-GCM encrypted JSON file
   (`data/vault.bpv`), rewritten atomically with an encrypted backup on every save. No database,
   no server, no cloud.
-- **Idempotent ingest.** Appointments are keyed by a stable event id, so re-importing a range
-  updates instead of duplicating. Manual decisions are sticky and survive re-sync.
+- **Calendar plugins.** A provider lists calendars and fetches events. The mock provider reads the
+  local fixture; the Google provider uses a read-only OAuth token stored in the vault.
+- **Layers and strict patterns.** Each layer is one sub-calendar plus one or more title templates.
+  `Session with (nickname).` matches that title shape and captures the nickname. Everything except
+  `(nickname)` is literal text, not arbitrary regex. Events that match no pattern are skipped.
+- **Idempotent ingest.** Appointments are keyed by a stable provider event id, so re-importing a
+  range updates instead of duplicating. Manual decisions are sticky and survive re-sync.
 - **No guessing.** A nickname that matches no client is `unmatched`, one that matches exactly one
   is linked automatically, and one that matches several becomes `ambiguous` and waits for you.
 - **Numbers on approval.** Draft invoices have no number. Approving one consumes the next number
@@ -63,14 +77,16 @@ The repository is laid out as a plain Python package with a thin Streamlit front
 ```text
 app.py                  Streamlit entry point
 src/bunnypsych/         domain models, vault, and services
+src/bunnypsych/providers/ calendar plugins (mock + Google)
 src/bunnypsych/ui/      Streamlit pages
-src/bunnypsych/mocks/   mock calendar adapter
+src/bunnypsych/mocks/   mock calendar fixture adapter
 data/mock_calendar.json the 19-event demo fixture
-docs/                   plan, decision log, and developer handoff
+docs/                   plan, decision log, Google setup, and developer handoff
 tests/                  unit tests and Streamlit AppTest coverage
 ```
 
-Read [docs/handoff.md](docs/handoff.md) for the developer-oriented tour, and
+Read [docs/handoff.md](docs/handoff.md) for the developer-oriented tour,
+[docs/google-setup.md](docs/google-setup.md) for OAuth setup, and
 [docs/plan.md](docs/plan.md) for the full design.
 
 ## Privacy note

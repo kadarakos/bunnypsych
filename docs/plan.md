@@ -6,9 +6,10 @@ A local, single-therapist invoicing workflow for a private psychology practice.
 nickname, generate invoices, and place them as ready-to-send drafts in Proton Mail.
 
 **Status:** working POC. The mock end-to-end round is implemented and verified:
-mock-calendar ingest → nickname resolution → draft invoices → approval. Google Calendar
-and Proton Mail are still mock/manual. See [handoff.md](handoff.md) for the current state
-and [decisions.md](decisions.md) for the decision log.
+calendar fetch → nickname resolution → draft invoices → approval. Google Calendar is wired in
+read-only through user OAuth, calendar layers, and strict title patterns. Proton Mail is still
+manual. See [handoff.md](handoff.md) for the current state, [google-setup.md](google-setup.md) for
+OAuth setup, and [decisions.md](decisions.md) for the decision log.
 
 ---
 
@@ -58,22 +59,24 @@ manually and mark it sent. Restart the app and confirm every link, invoice, and 
 
 ```
 Streamlit UI (localhost only)
-├── overview         ingest mock calendar by date range
+├── overview         fetch enabled layers, preview matched events, ingest
 ├── inbox            resolve unmatched / ambiguous nicknames
 ├── clients          client registry and rate overrides
 ├── invoices         draft generation and approval
-└── settings         practice, billing, calendar, mail, vault
+└── settings         practice, billing, calendar layers, mail, vault
         │
         ▼
 Domain services (pure Python, unit-tested)
+├── patterns.py      strict title templates: literal text + (nickname)
+├── calendar_sync.py provider events → appointments via layer patterns
 ├── matching.py      nickname → client, collisions, sticky links
 ├── ingestion.py     idempotent calendar upsert
 ├── invoicing.py     periods, totals, numbering, approval
 ├── pdf.py           invoice PDF from an immutable snapshot (planned)
 └── vault.py         encrypted JSON, atomic writes, migrations
         │
-        ├── mocks/calendar.py    local JSON fixture adapter (current)
-        ├── Google Calendar adapter (read-only, planned)
+        ├── providers/mock.py     local JSON fixture plugin
+        ├── providers/google.py   read-only OAuth + Calendar REST plugin
         └── Mail adapter (planned)
             ├── Proton Bridge IMAP → append to Drafts
             └── .eml export fallback
@@ -98,8 +101,10 @@ Domain services (pure Python, unit-tested)
 
 - Latest stable CPython that the full dependency set supports, managed and pinned by `uv`
   (`.python-version`, `pyproject.toml`, `uv.lock`). Do not use the system Python.
-- Streamlit, `cryptography`, `reportlab`, `google-api-python-client`, `google-auth`, `tzdata`.
-- Dev: `pytest`, `ruff`, `pypdf` (PDF assertions).
+- Streamlit, `cryptography`, `reportlab`, `tzdata`.
+- Google OAuth and Calendar REST calls use the standard library (`urllib`) rather than the heavy
+  `google-api-python-client` stack. Tokens and the OAuth client secret stay in the encrypted vault.
+- Dev: `pytest`, `ruff`, `ty`, `pypdf` (PDF assertions).
 
 ---
 
@@ -123,12 +128,24 @@ Domain services (pure Python, unit-tested)
 | `archived` | archived clients are excluded from auto-matching |
 | timestamps | created / updated |
 
+### Calendar layer
+
+| Field | Notes |
+|---|---|
+| `id` | stable internal id |
+| `provider` | `mock` or `google` |
+| `calendar_id` | sub-calendar id exposed by the provider |
+| `label` | user-facing name |
+| `timezone` | optional override; blank uses the sync timezone |
+| `patterns` | ordered title templates, each containing `(nickname)` |
+| `enabled` | disabled layers are not fetched |
+
 ### Appointment
 
 | Field | Notes |
 |---|---|
 | `id` | internal id |
-| `calendar_id`, `event_id` | idempotency key |
+| `calendar_id`, `event_id` | idempotency key; provider prefixes `event_id` |
 | `recurring_event_id` | used for series-level collision memory |
 | `nickname`, `raw_summary` | parsed and original calendar title |
 | `start`, `end`, `local_date` | UTC plus local billing date |
@@ -209,34 +226,51 @@ represent a couple. Splitting one event across two invoices is out of scope.
 
 ## 6. Google Calendar ingestion
 
-### Access: service account (recommended)
+### Access: user OAuth login
 
-- Create a GCP service account and download its JSON key.
-- Share the therapist's calendar with the service-account email, read-only ("see all event details").
-- Avoids the OAuth "Testing" trap where refresh tokens expire after about 7 days.
-- No consent screen needed for a single-user practice.
-- OAuth desktop flow can be supported as a fallback.
+- Create an OAuth client (type **Web application**) in Google Cloud and register the app's exact
+  redirect URI, for example `http://127.0.0.1:8501/`. See [google-setup.md](google-setup.md).
+- Scope: `openid email https://www.googleapis.com/auth/calendar.readonly`. Read-only; nothing is
+  written back to the calendar.
+- Standard authorization-code flow with `access_type=offline` and `prompt=consent` so a refresh
+  token is issued. The redirect returns to the Streamlit app with `?code=...&state=...`.
+- OAuth state, client ID/secret, and tokens live in the encrypted vault. OAuth state is stored in
+  the vault rather than `st.session_state` because navigating to Google starts a fresh Streamlit
+  session.
+- Env fallbacks: `BUNNYPSYCH_GOOGLE_CLIENT_ID` and `BUNNYPSYCH_GOOGLE_CLIENT_SECRET`.
+- Caveat: while the consent screen is in **Testing**, Google may expire refresh tokens after about
+  seven days. A service account avoids that but does not provide "log in as the user".
+
+### Calendar layers and title patterns
+
+- A layer is one provider sub-calendar plus an ordered list of title templates.
+- Template language: literal text plus `(nickname)`. No arbitrary regex. Literal regex
+  metacharacters are escaped, matching is case-insensitive, whitespace is normalised, and the
+  match is anchored to the whole title.
+- Examples: `Session with (nickname).`, `(nickname) - therapy`, `[therapy] (nickname)`.
+- The first matching pattern wins. Events matching no pattern are skipped. Events matching a
+  pattern but hitting the ignore-title regex are stored as `ignored`.
+- The UI has a pattern tester that previews the extracted nickname before saving.
 
 ### Sync behavior
 
 - Calendar API v3, `calendar.readonly`.
 - Configurable window, default −90 / +30 days.
 - `singleEvents=true`, ordered by start.
-- Upsert keyed by `(calendar_id, event_id)` — idempotent.
-- Skip cancelled, tentative (configurable), all-day, free/transparent, blank, and configurable
-  ignore patterns (e.g. "Block", "Hold", "Private").
+- Upsert keyed by `(calendar_id, event_id)` — idempotent. Google event ids are prefixed with
+  `google:<calendar_id>:`; mock ids are content hashes.
+- Skip cancelled, all-day (configurable), blank, and configurable ignore patterns
+  (e.g. "Block", "Hold", "Private").
 - On update: refresh times and etag; preserve client link, ignore flag, billable state.
 - On deletion/cancellation: if not invoiced, mark hidden/removed; if already invoiced, keep and warn.
-  Never silently alter a billed invoice.
+  This reconciliation is not implemented yet; cancelled events are skipped on the next fetch.
 - Store UTC timestamps plus the event's local date. Bill by local date in `Europe/Budapest`;
   handle DST with `zoneinfo`.
-- Manual "Sync now" plus optional throttled sync on open. Timeouts and readable errors; no stack
-  traces in the UI.
+- Manual "Fetch events" in Overview. Timeouts and readable errors; no stack traces in the UI.
 
 ### Open input
 
-Two or three anonymized event samples are needed to lock down parsing and confirm how cancellations
-appear.
+Real calendar titles and a Google OAuth client are needed to verify live sync end to end.
 
 ---
 
@@ -252,10 +286,10 @@ appear.
 
 ### Implemented in the current slice
 
-Steps 1–5 minus the PDF: Overview ingests the mock calendar, Inbox resolves nicknames,
-Invoices generates one draft per client and approves it. Numbering is consumed only on
-approval, and drafts can be regenerated without duplicating sessions because each
-appointment stores its `invoice_id`.
+Steps 1–5 minus the PDF: Overview fetches the configured calendar layers and applies their title
+patterns, Inbox resolves nicknames, Invoices generates one draft per client and approves it.
+Numbering is consumed only on approval, and drafts can be regenerated without duplicating sessions
+because each appointment stores its `invoice_id`.
 
 ### Numbering
 
@@ -374,13 +408,13 @@ Checklist run against real Google and Proton before declaring the POC complete.
 | **M0** | Decisions recorded in `docs/decisions.md` | No ambiguity left on the must-decides |
 | **M1** | uv project, pinned Python, vault/crypto, settings, app shell | Create/unlock/restart works; crypto tests pass |
 | **M2** | Clients, appointments, mock ingest, matching, Inbox UI | Start/end ingest is idempotent; collision demo resolves and survives restart |
-| **M3** | Google adapter, service-account setup doc, sync | Real calendar sync idempotent; updates/cancellations handled |
+| **M3** | Google adapter, OAuth setup doc, layers/patterns, sync | Real calendar sync idempotent; layer patterns filter correctly; deletion/cancellation reconciliation pending |
 | **M4** | Invoicing (draft + approve), PDF, review | Correct totals; number on approval; approved invoice immutable |
 | **M5** | Proton Bridge adapter, `.eml` fallback | Draft with PDF appears in Proton; failures actionable |
 | **M6** | Dashboard, backups, docs, E2E pass | Full workflow demonstrated twice from a clean vault |
 
-Done: M0–M2, plus the draft/approve half of M4. Remaining: real Google and Proton adapters,
-billable toggles, PDF, and void.
+Done: M0–M2, the read-only Google adapter plus layers/patterns from M3, and the draft/approve half
+of M4. Remaining: calendar deletion reconciliation, Proton adapter, billable toggles, PDF, and void.
 
 Rough effort: 4–6 focused working days, assuming Google and Proton access is ready. The calendar and
 mail integrations are the unpredictable parts.
@@ -391,12 +425,12 @@ mail integrations are the unpredictable parts.
 
 These are listed in full in [decisions.md](decisions.md). Summary of assumed defaults:
 
-- English UI, `Europe/Budapest`, one calendar, one therapist.
+- English UI, `Europe/Budapest`, one therapist, multiple explicit calendar layers.
 - EUR, Full and Sliding scale rates, 0% VAT with a configurable note.
 - One invoice per client per month, generated on demand.
 - Manual billable toggle per session; no custom line items in v1 (schema ready).
 - Approved invoices immutable; void and reissue.
 - Proton Bridge primary, `.eml` fallback; never auto-send.
-- Service account for Google; passphrase prompt on launch (no saved password).
+- User OAuth login for Google (read-only); passphrase prompt on launch (no saved password).
 - No persistent unencrypted PDFs.
 - Latest stable Python supported by the stack, managed by `uv`.

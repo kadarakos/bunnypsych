@@ -9,7 +9,15 @@ from bunnypsych.config import vault_path
 from bunnypsych.invoicing import unbilled_appointments
 from bunnypsych.matching import unresolved_appointments
 from bunnypsych.models import InvoiceStatus
-from bunnypsych.ui import auth, clients, inbox, invoices, overview, settings
+from bunnypsych.ui import (
+    auth,
+    clients,
+    inbox,
+    invoices,
+    oauth_callback,
+    overview,
+    settings,
+)
 from bunnypsych.ui.common import show_flash
 from bunnypsych.vault import Vault
 
@@ -91,6 +99,8 @@ def main() -> None:
             st.stop()
         st.session_state["vault"] = unlocked
         vault = unlocked
+
+    oauth_callback.handle(vault)
 
     page = _sidebar(vault)
     show_flash()

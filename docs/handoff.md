@@ -4,7 +4,7 @@ Read this first. It is the fast path back into the project: what exists, how it 
 what is verified, and what to do next. Deeper design lives in [plan.md](plan.md); rationale lives in
 [decisions.md](decisions.md).
 
-Last updated: 2026-10-23.
+Last updated: 2026-10-25.
 
 ---
 
@@ -17,8 +17,9 @@ calendar nickname belongs to, generate invoices, and drop them as ready-to-send 
 Proton Mail. Nothing is ever sent automatically.
 
 Current state: the whole round is implemented and demo-verified against **mock** data —
-ingest → resolve names → draft invoices → approve. Google Calendar and Proton Mail are not
-wired up yet; only the mock calendar adapter and an approval-only invoice path exist.
+ingest → resolve names → draft invoices → approve. Google Calendar is wired up read-only through a
+user OAuth login, calendar layers, and strict title patterns. Proton Mail is not wired up yet; the
+invoice path stops at approval plus an `.eml`/mail-settings shell.
 
 ---
 
@@ -35,6 +36,7 @@ uv run streamlit run app.py          # http://127.0.0.1:8501
 The vault location is `data/vault.bpv` unless `BUNNYPSYCH_VAULT` overrides it. The mock calendar
 is `data/mock_calendar.json` unless `BUNNYPSYCH_MOCK_CALENDAR` overrides it. On first launch the
 app asks you to create a vault; the passphrase is never stored, so losing it loses the data.
+Google OAuth is configured from **Settings → Calendar**; see [google-setup.md](google-setup.md).
 
 Check a code change before committing:
 
@@ -45,7 +47,7 @@ uv run ty check
 uv run pytest
 ```
 
-All four must be clean. Current baseline: **81 tests pass**.
+All four must be clean. Current baseline: **131 tests pass**.
 
 ---
 
@@ -60,22 +62,30 @@ src/bunnypsych/
   config.py                 paths (vault, mock calendar) with env overrides
   names.py                  normalize_name: NFKC, casefold, collapse, strip edge punctuation
   nickname.py               parse_nickname: strip noise from calendar titles
+  patterns.py               strict title templates: literal text + (nickname)
+  calendar_sync.py          provider events → appointments via layer patterns
+  google_oauth.py           vault-backed OAuth state and token exchange
   rules.py                  default ignore-title patterns and noise tokens
   matching.py               nickname → client; sticky manual links; re-match
   ingestion.py              idempotent calendar upsert
   invoicing.py              unbilled lookup, draft generation, numbering, approval
-  mocks/calendar.py         loads the JSON fixture, produces Appointment objects
+  providers/base.py         provider protocol and shared types
+  providers/mock.py         local fixture plugin
+  providers/google.py       read-only OAuth + Calendar REST plugin
+  mocks/calendar.py         loads the JSON fixture, keeps the legacy to_appointments helper
   ui/
-    app.py                  shell, sidebar nav, page routing
+    app.py                  shell, sidebar nav, page routing, OAuth callback hook
     auth.py                 create / unlock vault
-    overview.py             date-range ingest with per-event checkboxes
+    overview.py             fetch layers, preview matched events, ingest
     inbox.py                resolve unmatched / ambiguous nicknames
     invoices.py             period picker, draft preview, approve
     clients.py              client CRUD, aliases, rate overrides
     settings.py             practice / billing / calendar / mail / vault tabs
+    calendar_settings.py    Google login, layers CRUD, pattern tester, sync defaults
+    oauth_callback.py       consumes ?code=...&state=... after the Google redirect
     common.py               flash() and shared helpers
 data/mock_calendar.json     the 19-event fixture (committed)
-docs/                       plan.md, decisions.md, this file
+docs/                       plan.md, decisions.md, google-setup.md, this file
 scripts/demo_server.py      throwaway demo vault + app on port 8502 for verification
 tests/                      unit + Streamlit AppTest coverage
 ```
@@ -94,6 +104,23 @@ methods like `add_client` save for you; service functions save at the end of a b
 Whole-file AES-256-GCM with a scrypt-derived key. Every save writes an encrypted `.bak` first and
 replaces the file atomically. Wrong passphrase and tampering are indistinguishable by design.
 
+### Calendar layers and strict patterns
+
+A `CalendarLayer` is one provider sub-calendar plus an ordered list of patterns. A provider is a
+small plugin (`mock` or `google`) that lists calendars and fetches raw events. The mock provider
+reads `data/mock_calendar.json`; the Google provider uses a read-only OAuth token and the Calendar
+REST API.
+
+Patterns are not regex. A template is literal text plus the single placeholder `(nickname)`, for
+example `Session with (nickname).`. Literal regex metacharacters are escaped, whitespace is
+normalised, matching is case-insensitive, and the whole title must match. The first matching
+pattern wins. Events matching no pattern are skipped; events matching but hitting the
+ignore-title regex are stored as `ignored`. The UI has a live tester next to every layer.
+
+OAuth client ID/secret, the OAuth state nonce, and the access/refresh tokens are stored in the
+encrypted vault. State must live in the vault because redirecting to Google destroys the Streamlit
+session; the callback runs after unlock and verifies the state before exchanging the code.
+
 ### Appointments carry their own link state
 
 An `Appointment` is created from a calendar event and has:
@@ -110,9 +137,10 @@ overwritten by re-matching. Ignored calendar titles are stored with `status=igno
 
 ### Ingestion is an upsert, not an insert
 
-`ingest_appointments` keys on the stable `event_id` derived from calendar id + title + start time.
-Re-ingesting the same range updates times/titles but preserves manual links, ignores, and
-invoiced rows. Already-invoiced events are never modified.
+`ingest_appointments` keys on the stable provider `event_id`. Mock ids are hashes of calendar id +
+title + start; Google ids are prefixed with `google:<calendar_id>:`, so the same title in two
+sub-calendars cannot collide. Re-ingesting the same range updates times/titles but preserves manual
+links, ignores, and invoiced rows. Already-invoiced events are never modified.
 
 ### Money and numbering
 
@@ -129,9 +157,9 @@ is void-and-reissue (not built yet).
 
 ## 5. What the UI does today
 
-- **Overview** — metrics, then "Ingest mock calendar": start/end pickers defaulting to the
-  fixture's span, one checkbox per event (all checked, ignored rows disabled and unchecked,
-  invoiced rows locked), a status column, and "Ingest selected".
+- **Overview** — metrics, then "Fetch events": start/end pickers, one row per event matched by an
+  enabled layer's patterns (all checked, ignored rows disabled and unchecked, invoiced rows
+  locked), a status column, and "Ingest selected". Non-matching events are counted but not stored.
 - **Inbox** — unmatched/ambiguous counts, "Re-run automatic matching", a "Create a missing
   client" form that links every event with that nickname, and per-appointment cards to link a
   candidate, apply the choice to all events with the nickname, or ignore.
@@ -140,8 +168,8 @@ is void-and-reissue (not built yet).
 - **Clients** — search, add, edit, archive/restore, aliases, per-client rate overrides and default
   item kind, plus collision warnings.
 - **Settings** — practice details (IBAN/BIC, format-only validation), billing (both rates, default
-  type, currency, VAT, number format/prefix, payment terms), calendar config, mail config, vault
-  passphrase change and backup.
+  type, currency, VAT, number format/prefix, payment terms), calendar (Google login, layers,
+  pattern tester, sync defaults), mail config, vault passphrase change and backup.
 
 ---
 
@@ -153,7 +181,16 @@ is void-and-reissue (not built yet).
   change, atomic save, backup, client CRUD, plaintext never present in the vault file.
 - `test_models.py` — schema rules, rate resolution, IBAN/BIC normalization (including a
   format-valid IBAN with fake check digits), invoice totals.
-- `test_nickname.py` / `test_mock_calendar.py` — title parsing and fixture shape.
+- `test_names_and_nickname.py` / `test_mock_calendar.py` — name normalization, title parsing, and
+  fixture shape.
+- `test_patterns.py` — literal text, `(nickname)` capture, case/whitespace normalisation, regex
+  metacharacters treated literally, and friendly errors for unknown/duplicate/missing fields.
+- `test_providers.py` — mock calendar listing/fetching, provider registry, Google calendar/event
+  parsing, pagination, token refresh, HTTP error bodies, and clear "not configured" errors.
+- `test_calendar_sync.py` — pattern filtering, skipped events, noise removal, ignored titles,
+  sorting, and the full fixture through the default catch-all pattern.
+- `test_google_oauth.py` — consent URL, vault-backed state, wrong/expired state, token storage,
+  disconnect, and missing-credentials errors.
 - `test_matching.py` — 0/1/many matches, archived exclusion, sticky manual and ignored links,
   re-matching surfacing new collisions without touching manual ones.
 - `test_ingestion.py` — idempotent upsert, manual links preserved, invoiced rows frozen, and the
@@ -161,13 +198,16 @@ is void-and-reissue (not built yet).
 - `test_invoicing.py` — one draft per client, item kind and rate resolution, period filtering,
   exclusion of unmatched/archived/non-billable/already-invoiced, no duplicate invoices on re-run,
   sequential numbers on approval, approval requiring line items.
-- `test_ui.py` — AppTest coverage of the default page, ingest, Inbox quick-create, and a full
-  draft→approve run through the UI.
+- `test_ui.py` — AppTest coverage of the default page, fetch + ingest, calendar settings controls,
+  Inbox quick-create, and a full draft→approve run through the UI.
 
-I also drove the real app in a browser against a throwaway demo vault: ingested 17 events,
-created the missing "Béla", resolved three ambiguous Anna events, generated six drafts
-(940.00 EUR), approved one as `DEMO-2026-0001`, and confirmed it persisted. `scripts/demo_server.py`
-reproduces that setup on port 8502 (it uses its own `data/demo_vault.bpv`, which is gitignored).
+I also drove the real app in a browser against a throwaway demo vault: unlocked it, fetched 19
+events through the mock layer, saw the two ignored rows, ingested 17 appointments, and confirmed
+the Settings → Calendar page renders the Google connection panel, OAuth client form, layer editor,
+pattern tester, and sync defaults without errors. An earlier full-workflow browser pass created the
+missing "Béla", resolved three ambiguous Anna events, generated six drafts (940.00 EUR), and
+approved one as `DEMO-2026-0001`. `scripts/demo_server.py` reproduces that setup on port 8502 (it
+uses its own `data/demo_vault.bpv`, which is gitignored).
 
 ---
 
@@ -183,10 +223,20 @@ reproduces that setup on port 8502 (it uses its own `data/demo_vault.bpv`, which
   fields so the final state is consistent.
 - **Changing `Course`-style enums means checking the JSON.** `VaultData` is validated on unlock, so
   a schema change that breaks old values surfaces as `CorruptVault`. There is no migration
-  machinery yet; add one before any breaking schema change.
+  machinery yet; add one before any breaking schema change. The calendar-layer refactor is one such
+  break: old demo vaults must be recreated.
 - **Tests must never touch `data/vault.bpv`.** Always build a vault under `tmp_path`.
 - **`noise_tokens`/`ignore_titles` come from settings**, not constants, so parsing behavior is
   user-configurable and tests should pass them explicitly.
+- **OAuth redirect URI must match exactly.** The value registered in Google Cloud and the URL the
+  app is actually served from must agree, including scheme, host, port, and trailing slash. If the
+  app moves from 8501 to 8502, update both.
+- **Testing-mode Google apps expire refresh tokens after about seven days.** Reconnect, publish the
+  app, or use the service-account approach if that becomes painful.
+- **Patterns are not regex.** Do not add arbitrary regex support casually; it would undo the point
+  of the strict template language and make user mistakes much harder to explain.
+- **Calendar fetches are explicit.** Overview caches the last fetch in `st.session_state`; changing
+  the date range, layer, or patterns invalidates the cache and shows "Fetch events" again.
 
 ---
 
@@ -217,12 +267,12 @@ it is unencrypted client data. Block drafting when the client has no email. Reco
 `MailDraftInfo` on the invoice and make recreating a draft explicit. The UI should move the
 invoice to `mail_draft_created` and stop there.
 
-### 4. Real Google Calendar adapter (medium, replaces the mock)
+### 4. Calendar reconciliation for cancellations/deletions (medium)
 
-Implement the same `to_appointments` contract against the Google API using a service account.
-The `event_id` must stay stable so ingestion remains an upsert. Handle cancellations: if not
-invoiced, mark removed; if invoiced, keep and warn. Keep the mock adapter and its fixture so the
-workflow stays demoable and testable without credentials.
+Fetching currently upserts matching events but never marks disappeared events as removed. Add a
+per-layer reconciliation step: events in the fetched window that are gone or cancelled should be
+hidden if uninvoiced, and kept with a warning if already invoiced. Also add a "free/transparent"
+skip option and optional tentative handling if the practice needs it.
 
 ### 5. Vault schema migration (small but load-bearing)
 
@@ -252,8 +302,9 @@ These are still unresolved and affect design, not just polish:
 1. **Compliance.** Is this internal bookkeeping, or must invoices satisfy NAV / e-invoicing rules?
    If the latter, integrate a provider (Billingo, Szamlazz.hu) instead of hand-rolling PDFs.
 2. **Proton setup.** Paid plan with Bridge installed? Which From address should drafts use?
-3. **Google access.** Service account shared to the calendar, or OAuth desktop? Which calendar IDs?
-4. **Client invoice fields.** Is name + email enough, or is a legal name and billing address
+3. **Client invoice fields.** Is name + email enough, or is a legal name and billing address
    mandatory? Is a tax ID ever needed?
-5. **Billing policy.** Flat fee or hourly, session length, and the late-cancellation / no-show
+4. **Billing policy.** Flat fee or hourly, session length, and the late-cancellation / no-show
    policy that decides when a session is still billable.
+5. **Google testing mode.** Is a seven-day refresh-token expiry acceptable, or should the OAuth app
+   be published (which may trigger Google verification for sensitive scopes)?

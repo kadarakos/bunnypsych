@@ -12,6 +12,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Literal, Self
 from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     BaseModel,
@@ -22,6 +23,7 @@ from pydantic import (
 )
 
 from bunnypsych.names import normalize_name
+from bunnypsych.patterns import TemplateError, parse_template
 from bunnypsych.rules import DEFAULT_IGNORE_TITLES, DEFAULT_NICKNAME_NOISE
 
 
@@ -122,7 +124,8 @@ class BillingSettings(StrictModel):
     default_item_kind: InvoiceItemKind = InvoiceItemKind.FULL
     vat_rate: Decimal = Field(default=Decimal("0"), ge=0, le=100)
     tax_note: str = "Tax exempt."
-    payment_terms_days: int = Field(default=8, ge=0, le=365)
+    payment_terms_mode: Literal["end_of_month_plus_grace"] = "end_of_month_plus_grace"
+    grace_days: int = Field(default=7, ge=0, le=31)
     service_label: str = "Psychotherapy session"
     invoice_number_format: str = "{year}-{seq:04d}"
     invoice_prefix: str = ""
@@ -148,14 +151,83 @@ class BillingSettings(StrictModel):
         return value
 
 
+class GoogleAccount(StrictModel):
+    """OAuth credentials for one Google account.
+
+    The whole vault is encrypted, so these tokens are protected at rest. They
+    are deliberately excluded from ``repr`` to keep them out of logs.
+    """
+
+    email: str = ""
+    access_token: str = Field(min_length=1, repr=False)
+    refresh_token: str = Field(default="", repr=False)
+    expires_at: int = 0
+    scopes: list[str] = Field(default_factory=list)
+    connected_at: datetime = Field(default_factory=utcnow)
+
+
+class CalendarLayer(StrictModel):
+    """One calendar the therapist wants to read, plus its title patterns."""
+
+    id: str = Field(default_factory=lambda: new_id("cal"))
+    provider: Literal["mock", "google"] = "mock"
+    calendar_id: str = Field(min_length=1, max_length=500)
+    label: str = Field(min_length=1, max_length=200)
+    timezone: str = ""
+    patterns: list[str] = Field(default_factory=list)
+    enabled: bool = True
+
+    @field_validator("patterns")
+    @classmethod
+    def _validate_patterns(cls, value: list[str]) -> list[str]:
+        cleaned = [pattern.strip() for pattern in value if pattern.strip()]
+        if not cleaned:
+            return []
+        for pattern in cleaned:
+            try:
+                parse_template(pattern)
+            except TemplateError as exc:
+                raise ValueError(f"{pattern!r}: {exc}") from exc
+        return cleaned
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        if not value:
+            return ""
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError(f"unknown timezone: {value}") from exc
+        return value
+
+
 class CalendarSettings(StrictModel):
-    calendar_ids: list[str] = Field(default_factory=lambda: ["primary"])
     ignore_titles: str = DEFAULT_IGNORE_TITLES
-    ignore_all_day: bool = True
+    ignore_all_day: bool = False
     lookback_days: int = Field(default=90, ge=1, le=730)
     lookahead_days: int = Field(default=30, ge=0, le=365)
     nickname_noise: list[str] = Field(default_factory=lambda: list(DEFAULT_NICKNAME_NOISE))
     timezone: str = "Europe/Budapest"
+    layers: list[CalendarLayer] = Field(
+        default_factory=lambda: [
+            CalendarLayer(
+                provider="mock",
+                calendar_id="mock-demo",
+                label="Mock practice calendar",
+                patterns=["(nickname)"],
+            )
+        ]
+    )
+    google_client_id: str = ""
+    google_client_secret: str = Field(default="", repr=False)
+    google_redirect_uri: str = ""
+    google_account: GoogleAccount | None = None
+    # OAuth state lives in the vault because a redirect away from Streamlit
+    # starts a fresh session and would otherwise lose session state.
+    oauth_state: str = ""
+    oauth_state_created_at: datetime | None = None
+    oauth_redirect_uri: str = ""
 
 
 class MailSettings(StrictModel):
