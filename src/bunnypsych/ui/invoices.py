@@ -15,6 +15,11 @@ from bunnypsych.matching import unresolved_appointments
 from bunnypsych.models import Invoice, InvoiceStatus
 from bunnypsych.ui.common import flash
 from bunnypsych.vault import Vault
+try:
+    from bunnypsych.pdf import invoice_pdf_bytes
+except Exception:  # pragma: no cover
+    invoice_pdf_bytes = None  # type: ignore
+
 
 
 def _default_period(vault: Vault) -> tuple[date, date]:
@@ -85,6 +90,22 @@ def _show_invoice(vault: Vault, invoice: Invoice, *, draft: bool) -> None:
                 f"Approved {invoice.approved_at:%Y-%m-%d %H:%M} UTC. "
                 "Approved invoices are immutable."
             )
+            if invoice_pdf_bytes is not None:
+                try:
+                    pdf_bytes = invoice_pdf_bytes(invoice, vault.settings)
+                    filename = f"invoice_{invoice.number or invoice.id}.pdf"
+                    st.download_button(
+                        "Download PDF",
+                        data=pdf_bytes,
+                        file_name=filename,
+                        mime="application/pdf",
+                        key=f"pdf_{invoice.id}",
+                        width="stretch",
+                    )
+                except Exception as exc:
+                    st.caption(f"PDF generation unavailable: {exc}")
+            else:
+                st.caption("PDF generation not available.")
 
 
 def render(vault: Vault) -> None:
