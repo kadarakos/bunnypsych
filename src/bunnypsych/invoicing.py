@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
 
 from bunnypsych.models import (
     Appointment,
     AppointmentStatus,
+    BillingSettings,
     Invoice,
     InvoiceItem,
     InvoiceStatus,
@@ -15,6 +17,12 @@ from bunnypsych.models import (
     utcnow,
 )
 from bunnypsych.vault import Vault
+
+
+def _compute_due_date(issue_date: date, billing: BillingSettings) -> date:
+    last_day = monthrange(issue_date.year, issue_date.month)[1]
+    eom = issue_date.replace(day=last_day)
+    return eom + timedelta(days=billing.grace_days)
 
 
 def unbilled_appointments(
@@ -56,7 +64,7 @@ def generate_draft_invoices(
     billing = vault.settings.billing
     practice = vault.settings.practice
     issued = issue_date or date.today()
-    due = issued + timedelta(days=billing.payment_terms_days)
+    due = _compute_due_date(issued, billing)
 
     grouped: dict[str, list[Appointment]] = {}
     for appointment in unbilled_appointments(vault, period_start, period_end):

@@ -1,14 +1,15 @@
-"""Strict, user-editable title patterns.
+"""User-editable title patterns: verbatim text + a single client placeholder.
 
-Users describe titles with a tiny template language instead of a regular
-expression.  The only placeholder is ``(nickname)``; everything else is
-literal text.  This keeps the feature approachable while still allowing the
-practice to decide which calendar events are billable.
+Patterns find billable appointments in calendar titles and extract the client
+identity (nickname) used to link to the Client database.  Use exactly one
+placeholder — ``(nickname)``, ``(client)``, or ``(name)`` — for the part that
+identifies the client; everything else is literal text.  No other data is
+auto-filled from titles.
 
 Examples::
 
     Session with (nickname).
-    (nickname) - therapy
+    (client) - therapy
     [therapy] (nickname)
 
 Patterns are matched case-insensitively against whitespace-normalised titles.
@@ -23,9 +24,11 @@ import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
 
-ALLOWED_FIELDS = frozenset({"nickname"})
-_PLACEHOLDER_RE = re.compile(r"\(([A-Za-z_][A-Za-z0-9_]*)\)")
+# Accepted placeholder names for the client identity (exactly one per pattern).
+IDENTITY_FIELDS = ("nickname", "name", "client")
+_PLACEHOLDER_RE = re.compile(r"\((" + "|".join(IDENTITY_FIELDS) + r")\)")
 _WHITESPACE_RE = re.compile(r"\s+")
+_EDGE_PUNCTUATION = " \t\r\n.,;:!?()[]{}<>\"'`-–—|/\\"
 
 
 class TemplateError(ValueError):
@@ -35,6 +38,18 @@ class TemplateError(ValueError):
 def normalize_title(text: str) -> str:
     """Normalise a title the same way templates are normalised."""
     return _WHITESPACE_RE.sub(" ", unicodedata.normalize("NFKC", text or "")).strip()
+
+
+def normalize_name(value: str) -> str:
+    """Return a stable comparison key for a nickname or client name.
+
+    Unicode is normalized, case is folded, whitespace is collapsed, and
+    surrounding punctuation is removed. Internal punctuation is preserved so
+    that different people are not accidentally merged.
+    """
+    text = unicodedata.normalize("NFKC", value or "").casefold()
+    text = re.sub(r"\s+", " ", text).strip()
+    return text.strip(_EDGE_PUNCTUATION)
 
 
 def _collapse_whitespace(text: str) -> str:
@@ -48,6 +63,7 @@ class ParsedTemplate:
 
     template: str
     regex: re.Pattern[str]
+    fields: tuple[str, ...]
 
     def match(self, title: str) -> dict[str, str] | None:
         """Return the named fields when ``title`` matches, else ``None``."""
@@ -55,6 +71,18 @@ class ParsedTemplate:
         if found is None:
             return None
         return {name: value for name, value in found.groupdict().items() if value is not None}
+
+
+def extract_identity(fields: dict[str, str]) -> str:
+    """Return the client identity (nickname) from captured fields."""
+    for key in IDENTITY_FIELDS:
+        value = fields.get(key)
+        if value and value.strip():
+            return value.strip()
+    for value in fields.values():
+        if value and value.strip():
+            return value.strip()
+    return ""
 
 
 def _literal_to_regex(literal: str) -> str:
@@ -75,33 +103,35 @@ def parse_template(template: str) -> ParsedTemplate:
     literal_parts = parts[0::2]
     field_parts = parts[1::2]
 
-    unknown = sorted({name for name in field_parts if name not in ALLOWED_FIELDS})
-    if unknown:
-        allowed = ", ".join(f"({name})" for name in sorted(ALLOWED_FIELDS))
+    if not field_parts:
         raise TemplateError(
-            f"Unknown field {', '.join(f'({name})' for name in unknown)}. "
-            f"Use only {allowed}. Everything else is literal text."
+            "A pattern must contain exactly one placeholder, for example (nickname)."
         )
-    nickname_count = sum(1 for name in field_parts if name == "nickname")
-    if nickname_count == 0:
-        raise TemplateError("The pattern must contain (nickname) so the client can be identified.")
-    if nickname_count > 1:
-        raise TemplateError("(nickname) can only appear once.")
-    if cleaned != "(nickname)" and not any(part.strip() for part in literal_parts):
-        raise TemplateError("Add some literal text around (nickname), for example 'Session with '.")
+    if len(field_parts) > 1:
+        names = ", ".join(f"({name})" for name in field_parts)
+        raise TemplateError(
+            f"A pattern can contain only one placeholder ({names} found). "
+            "Use (nickname) for the client identity; everything else must be literal text."
+        )
+    name = field_parts[0]
+    if name not in IDENTITY_FIELDS:
+        allowed = ", ".join(f"({n})" for n in IDENTITY_FIELDS)
+        raise TemplateError(
+            f"Unknown placeholder ({name}). Use {allowed} for the client identity."
+        )
 
     pieces: list[str] = []
     for index, literal in enumerate(literal_parts):
         pieces.append(_literal_to_regex(literal))
-        if index < len(field_parts) and field_parts[index] == "nickname":
-            pieces.append(r"(?P<nickname>.+?)")
+        if index < len(field_parts):
+            pieces.append(rf"(?P<{name}>.+?)")
 
     pattern = "".join(pieces)
     try:
         compiled = re.compile(pattern, re.IGNORECASE)
     except re.error as exc:  # pragma: no cover - guarded by construction
         raise TemplateError(f"Could not compile the pattern: {exc}") from exc
-    return ParsedTemplate(template=cleaned, regex=compiled)
+    return ParsedTemplate(template=cleaned, regex=compiled, fields=tuple(field_parts))
 
 
 def match_title(template: str, title: str) -> dict[str, str] | None:

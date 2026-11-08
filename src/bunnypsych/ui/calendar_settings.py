@@ -168,9 +168,12 @@ def _pattern_tester(patterns: list[str], key: str) -> None:
         return
     if matched is None:
         st.warning("No pattern matches this title.")
-    else:
-        template, fields = matched
-        st.success(f"Matched `{template}` → nickname = **{fields.get('nickname', '')}**")
+        return
+    template, fields = matched
+    from bunnypsych.patterns import extract_identity
+
+    identity = extract_identity(fields)
+    st.success(f"Matches `{template}` → nickname **{identity}**")
 
 
 def _replace_layer(vault: Vault, updated: CalendarLayer) -> None:
@@ -206,9 +209,9 @@ def _layer_card(vault: Vault, layer: CalendarLayer) -> None:
             height=130,
             key=f"{key}_patterns",
             help=(
-                "Literal text plus the placeholder (nickname). Leave empty to match all events. "
-                "Patterns are tried in order; the first match wins. "
-                "Everything except (nickname) is literal, not regex."
+                "Verbatim text with exactly one (nickname) placeholder for the client. "
+                "Leave empty to match all events. Patterns are tried in order; the first "
+                "match wins. Appointments are linked to clients by this nickname only."
             ),
         )
         patterns = [line.strip() for line in patterns_text.splitlines() if line.strip()]
@@ -301,8 +304,8 @@ def _add_layer(vault: Vault) -> None:
         selected = labels[choice]
 
         st.caption(
-            "Patterns are tried in order. Use `(nickname)` for the part that changes; "
-            "everything else is literal text."
+            "Patterns are tried in order. Use `(nickname)` for the part that identifies the "
+            "client; everything else is literal text."
         )
         label = st.text_input(
             "Layer label",
@@ -315,8 +318,8 @@ def _add_layer(vault: Vault) -> None:
             height=120,
             key="add_layer_patterns",
             help=(
-                "Example: `Session with (nickname).` matches 'Session with Anna.' and stores "
-                "'Anna' as the nickname. Leave empty to match all events."
+                "Example: `Session with (nickname).` captures 'Anna' and links the "
+                "appointment to that client. Leave empty to match all events."
             ),
         )
         patterns = [line.strip() for line in patterns_text.splitlines() if line.strip()]
@@ -386,12 +389,6 @@ def render_defaults(vault: Vault) -> None:
             step=1,
         )
 
-        noise = st.text_area(
-            "Nickname noise (one per line)",
-            value="\n".join(settings.nickname_noise),
-            height=160,
-            help="Removed from parsed nicknames, for example “online” or “first session”.",
-        )
         submitted = st.form_submit_button("Save sync defaults", type="primary")
 
     if not submitted:
@@ -415,7 +412,6 @@ def render_defaults(vault: Vault) -> None:
         ignore_all_day=ignore_all_day,
         lookback_days=int(lookback),
         lookahead_days=int(lookahead),
-        nickname_noise=[line.strip() for line in noise.splitlines() if line.strip()],
     )
     try:
         updated = CalendarSettings.model_validate(payload)

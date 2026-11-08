@@ -24,8 +24,7 @@ from bunnypsych.models import (
     LinkSource,
     StrictModel,
 )
-from bunnypsych.nickname import parse_nickname
-from bunnypsych.rules import DEFAULT_IGNORE_TITLES
+from bunnypsych.patterns import normalize_title
 
 DEFAULT_MOCK_PATH = Path("data/mock_calendar.json")
 
@@ -92,12 +91,12 @@ def to_appointments(
     calendar: MockCalendar,
     *,
     noise_tokens: Sequence[str] | None = None,
-    ignore_pattern: str = DEFAULT_IGNORE_TITLES,
+    ignore_pattern: str = "",
 ) -> list[Appointment]:
     """Convert raw mock events into appointment records.
 
-    Ignored titles are kept (with an ``ignored`` status) rather than dropped, so
-    the POC can show what was skipped and why.
+    Identity is the normalized title (patterns handle extraction in the main flow).
+    ``noise_tokens`` and ``ignore_pattern`` are accepted for compatibility/config.
     """
     tz = ZoneInfo(calendar.timezone)
     appointments: list[Appointment] = []
@@ -105,7 +104,7 @@ def to_appointments(
     for event in calendar.events:
         start = _as_aware(event.start, tz)
         end = _as_aware(event.end, tz) if event.end is not None else None
-        nickname = parse_nickname(event.title, noise_tokens)
+        nickname = normalize_title(event.title)
         ignored = bool(ignore_pattern and re.search(ignore_pattern, nickname, re.IGNORECASE))
 
         appointments.append(

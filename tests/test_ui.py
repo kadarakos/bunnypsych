@@ -22,10 +22,26 @@ def _unlocked_app(tmp_path: Path, monkeypatch) -> tuple[AppTest, Vault]:
     path = tmp_path / "ui-vault.bpv"
     monkeypatch.setenv("BUNNYPSYCH_VAULT", str(path))
     vault = Vault.create(path, PASSPHRASE)
+    # Patterns for the mock fixture's varied title formats (single nickname placeholder).
+    for layer in vault.settings.calendar.layers:
+        if layer.provider == "mock":
+            layer.patterns = [
+                "Confirmed: (nickname)",
+                "(nickname) | Zoom",
+                "(nickname) (online)",
+                "(nickname) - first session",
+                "(nickname) (50 min)",
+                "(nickname)",
+            ]
     at = AppTest.from_file(APP, default_timeout=30)
     at.session_state["vault"] = vault
     at.run()
     return at, vault
+
+
+def _fetch_events(at: AppTest) -> None:
+    next(button for button in at.button if button.label == "Fetch events").click().run()
+    assert not at.exception
 
 
 def test_fresh_app_offers_vault_creation(tmp_path: Path, monkeypatch) -> None:
@@ -82,18 +98,34 @@ def test_add_client_through_the_ui(tmp_path: Path, monkeypatch) -> None:
     assert at.title[0].value == "Clients"
 
 
+def test_calendar_settings_renders_google_and_layer_controls(tmp_path: Path, monkeypatch) -> None:
+    at, _ = _unlocked_app(tmp_path, monkeypatch)
+    at.radio[0].set_value("Settings").run()
+
+    assert not at.exception
+    assert any(item.value == "Google account" for item in at.subheader)
+    assert any(item.label == "Client ID" for item in at.text_input)
+    assert any(item.label == "Redirect URI" for item in at.text_input)
+    assert any(item.label == "Try a title" for item in at.text_input)
+    assert any(button.label == "Connect Google account" for button in at.button)
+    assert any(button.label == "Add calendar layer" for button in at.button)
+
+
 def test_overview_ingests_only_checked_events(tmp_path: Path, monkeypatch) -> None:
     at, vault = _unlocked_app(tmp_path, monkeypatch)
 
     assert not at.exception
     assert at.title[0].value == "Overview"
-    assert any(button.label == "Ingest selected" for button in at.button)
+    assert any(button.label == "Fetch events" for button in at.button)
     assert vault.data.appointments == []
 
+    _fetch_events(at)
+    assert any(button.label == "Ingest selected" for button in at.button)
     next(button for button in at.button if button.label == "Ingest selected").click().run()
 
     assert not at.exception
-    assert len(vault.data.appointments) == 17
+    # No hardcoded ignore rules by default; all 19 matched events are ingested.
+    assert len(vault.data.appointments) == 19
     assert all(
         appointment.status is AppointmentStatus.UNMATCHED for appointment in vault.data.appointments
     )
@@ -104,6 +136,7 @@ def test_overview_ingests_only_checked_events(tmp_path: Path, monkeypatch) -> No
 
 def test_inbox_quick_create_links_matching_events(tmp_path: Path, monkeypatch) -> None:
     at, vault = _unlocked_app(tmp_path, monkeypatch)
+    _fetch_events(at)
     next(button for button in at.button if button.label == "Ingest selected").click().run()
     at.radio[0].set_value("Inbox").run()
 
@@ -130,6 +163,7 @@ def test_full_invoice_workflow_through_the_ui(tmp_path: Path, monkeypatch) -> No
     vault.add_client(Client(display_name="Béla"))
     at.run()
 
+    _fetch_events(at)
     next(button for button in at.button if button.label == "Ingest selected").click().run()
     at.radio[0].set_value("Invoices").run()
 

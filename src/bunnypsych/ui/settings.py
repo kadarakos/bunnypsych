@@ -2,23 +2,21 @@
 
 from __future__ import annotations
 
-import re
-from datetime import date
+from calendar import monthrange
+from datetime import date, timedelta
 from decimal import Decimal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import streamlit as st
 from pydantic import ValidationError
 
-from bunnypsych.config import mock_calendar_path
 from bunnypsych.crypto import MIN_PASSPHRASE_LENGTH
 from bunnypsych.models import (
     BillingSettings,
-    CalendarSettings,
     InvoiceItemKind,
     MailSettings,
     PracticeSettings,
 )
+from bunnypsych.ui import calendar_settings
 from bunnypsych.ui.common import flash, show_validation_error
 from bunnypsych.vault import Vault
 
@@ -163,12 +161,13 @@ def _billing(vault: Vault) -> None:
         )
 
         left, right = st.columns(2)
-        payment_terms = left.number_input(
-            "Payment terms (days)",
+        grace_days = left.number_input(
+            "Grace period (days)",
             min_value=0,
-            max_value=365,
-            value=settings.payment_terms_days,
+            max_value=31,
+            value=getattr(settings, "grace_days", 7),
             step=1,
+            help="Invoice is due by the end of the issue month plus this grace period.",
         )
         service_label = right.text_input("Service label", value=settings.service_label)
 
@@ -186,6 +185,13 @@ def _billing(vault: Vault) -> None:
         )
         number_prefix = right.text_input("Invoice number prefix", value=settings.invoice_prefix)
 
+        today = date.today()
+        last_day = monthrange(today.year, today.month)[1]
+        preview_due = today.replace(day=last_day) + timedelta(days=int(grace_days))
+        st.caption(
+            f"Example: if issued today ({today.isoformat()}), due date → {preview_due.isoformat()}"
+        )
+
         submitted = st.form_submit_button("Save billing defaults", type="primary")
 
     if submitted:
@@ -202,7 +208,8 @@ def _billing(vault: Vault) -> None:
                 billing_unit="session" if billing_unit == "session" else "hour",
                 vat_rate=_decimal(vat_rate),
                 tax_note=tax_note,
-                payment_terms_days=int(payment_terms),
+                payment_terms_mode="end_of_month_plus_grace",
+                grace_days=int(grace_days),
                 service_label=service_label,
                 invoice_number_format=number_format,
                 invoice_prefix=number_prefix,
@@ -215,80 +222,11 @@ def _billing(vault: Vault) -> None:
 
 
 def _calendar(vault: Vault) -> None:
-    settings = vault.settings.calendar
-    st.subheader("Calendar ingestion")
-    st.caption("The mock calendar is active. Google Calendar replaces it behind the same adapter.")
-
-    with st.form("calendar_settings"):
-        calendar_ids = st.text_area(
-            "Calendar IDs (one per line)",
-            value="\n".join(settings.calendar_ids),
-            height=90,
-            help="Use `primary` for the therapist's own Google calendar.",
-        )
-        left, right = st.columns(2)
-        timezone = left.text_input("Timezone", value=settings.timezone)
-        ignore_titles = right.text_input(
-            "Ignore title pattern (regex)",
-            value=settings.ignore_titles,
-            help="Matching events are stored as ignored instead of becoming billable.",
-        )
-
-        left, middle, right = st.columns(3)
-        ignore_all_day = left.checkbox("Ignore all-day events", value=settings.ignore_all_day)
-        lookback = middle.number_input(
-            "Look back (days)",
-            min_value=1,
-            max_value=730,
-            value=settings.lookback_days,
-            step=1,
-        )
-        lookahead = right.number_input(
-            "Look ahead (days)",
-            min_value=0,
-            max_value=365,
-            value=settings.lookahead_days,
-            step=1,
-        )
-
-        noise = st.text_area(
-            "Nickname noise (one per line)",
-            value="\n".join(settings.nickname_noise),
-            height=160,
-            help="Removed from calendar titles before matching, e.g. “online” or “first session”.",
-        )
-        submitted = st.form_submit_button("Save calendar settings", type="primary")
-
-    mock_path = mock_calendar_path()
-    st.caption(f"Mock calendar file: `{mock_path}`")
-
-    if submitted:
-        try:
-            ZoneInfo(timezone)
-        except ZoneInfoNotFoundError, ValueError:
-            st.error(f"Unknown timezone: {timezone}")
-            return
-        try:
-            re.compile(ignore_titles)
-        except re.error as exc:
-            st.error(f"Invalid ignore pattern: {exc}")
-            return
-
-        try:
-            calendar = CalendarSettings(
-                calendar_ids=[line.strip() for line in calendar_ids.splitlines() if line.strip()],
-                ignore_titles=ignore_titles,
-                ignore_all_day=ignore_all_day,
-                lookback_days=int(lookback),
-                lookahead_days=int(lookahead),
-                nickname_noise=[line.strip() for line in noise.splitlines() if line.strip()],
-                timezone=timezone,
-            )
-        except ValidationError as exc:
-            show_validation_error(exc)
-        else:
-            vault.data.settings.calendar = calendar
-            _save(vault, "settings_updated", "Calendar settings saved.")
+    calendar_settings.render_google(vault)
+    st.divider()
+    calendar_settings.render_layers(vault)
+    st.divider()
+    calendar_settings.render_defaults(vault)
 
 
 def _mail(vault: Vault) -> None:

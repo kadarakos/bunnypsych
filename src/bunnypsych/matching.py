@@ -11,7 +11,7 @@ from bunnypsych.models import (
     LinkSource,
     utcnow,
 )
-from bunnypsych.names import normalize_name
+from bunnypsych.patterns import normalize_name
 
 
 def client_match_keys(client: Client) -> set[str]:

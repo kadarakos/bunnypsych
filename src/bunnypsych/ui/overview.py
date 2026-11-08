@@ -1,42 +1,194 @@
-"""Overview: ingest a date range from the mock calendar."""
+"""Overview: fetch configured calendar layers and ingest selected sessions."""
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 import streamlit as st
-from pydantic import ValidationError
 
-from bunnypsych.config import mock_calendar_path
+from bunnypsych.calendar_sync import LayerPreview, events_to_appointments
 from bunnypsych.ingestion import ingest_appointments
 from bunnypsych.matching import unresolved_appointments
-from bunnypsych.mocks.calendar import load_mock_calendar, to_appointments
 from bunnypsych.models import Appointment, AppointmentStatus
+from bunnypsych.providers import PROVIDER_LABELS, build_provider, provider_account
+from bunnypsych.providers.base import ProviderError
 from bunnypsych.ui.common import flash
 from bunnypsych.vault import Vault
 
-
-def _load_events(vault: Vault) -> list[Appointment]:
-    calendar = load_mock_calendar(mock_calendar_path())
-    return to_appointments(
-        calendar,
-        noise_tokens=vault.settings.calendar.nickname_noise,
-        ignore_pattern=vault.settings.calendar.ignore_titles,
-    )
+_PREVIEW_KEY = "calendar_preview"
 
 
-def _default_period(appointments: list[Appointment]) -> tuple[date, date]:
-    if not appointments:
-        return date.today(), date.today()
+def _default_period(vault: Vault) -> tuple[date, date]:
+    calendar = vault.settings.calendar
+    today = date.today()
     return (
-        min(appointment.local_date for appointment in appointments),
-        max(appointment.local_date for appointment in appointments),
+        today - timedelta(days=calendar.lookback_days),
+        today + timedelta(days=calendar.lookahead_days),
     )
+
+
+def _signature(start: date, end: date, vault: Vault) -> tuple:
+    calendar = vault.settings.calendar
+    return (
+        start.isoformat(),
+        end.isoformat(),
+        calendar.ignore_titles,
+        calendar.ignore_all_day,
+        calendar.timezone,
+        tuple(
+            (
+                layer.id,
+                layer.provider,
+                layer.calendar_id,
+                layer.timezone,
+                layer.enabled,
+                tuple(layer.patterns),
+            )
+            for layer in calendar.layers
+        ),
+    )
+
+
+def _fetch(vault: Vault, start: date, end: date) -> tuple[list[LayerPreview], list[str]]:
+    previews: list[LayerPreview] = []
+    errors: list[str] = []
+    calendar = vault.settings.calendar
+
+    for layer in calendar.layers:
+        if not layer.enabled:
+            continue
+        try:
+            provider = build_provider(
+                layer.provider,
+                vault.settings,
+                timezone=layer.timezone or calendar.timezone,
+            )
+            events = provider.fetch_events(layer.calendar_id, start, end)
+            previews.append(events_to_appointments(events, layer, calendar))
+            refreshed = provider_account(provider)
+            if refreshed is not None and refreshed != calendar.google_account:
+                calendar.google_account = refreshed
+                vault.save()
+        except (ProviderError, OSError, ValueError) as exc:
+            errors.append(f"{layer.label}: {exc}")
+    return previews, errors
+
+
+def _flatten(previews: list[LayerPreview]) -> list[tuple[LayerPreview, Appointment]]:
+    rows: list[tuple[LayerPreview, Appointment]] = []
+    seen: set[str] = set()
+    for preview in previews:
+        for appointment in preview.appointments:
+            if appointment.event_id in seen:
+                continue
+            seen.add(appointment.event_id)
+            rows.append((preview, appointment))
+    return rows
+
+
+def _render_preview(
+    vault: Vault,
+    previews: list[LayerPreview],
+    errors: list[str],
+    *,
+    start: date,
+    end: date,
+) -> None:
+    for error in errors:
+        st.warning(error)
+
+    fetched = sum(preview.fetched for preview in previews)
+    rows = _flatten(previews)
+    skipped = sum(preview.skipped for preview in previews)
+    matched = len(rows)
+
+    columns = st.columns(3)
+    columns[0].metric("Events fetched", fetched)
+    columns[1].metric("Matched patterns", matched)
+    columns[2].metric("Skipped", skipped)
+
+    if not rows:
+        st.info(
+            "No events matched the configured title patterns in this range. "
+            "Check the patterns under **Settings → Calendar**."
+        )
+        return
+
+    existing_by_event = {
+        appointment.event_id: appointment for appointment in vault.data.appointments
+    }
+
+    header = st.columns([0.6, 1.6, 1.6, 2.2, 1.2, 0.9])
+    for column, label in zip(
+        header,
+        ("Include", "When", "Nickname", "Calendar title", "Layer", "Vault"),
+        strict=True,
+    ):
+        column.caption(label)
+
+    selected: list[Appointment] = []
+    for preview, appointment in rows:
+        existing = existing_by_event.get(appointment.event_id)
+        ignored = appointment.status is AppointmentStatus.IGNORED
+        invoiced = existing is not None and existing.invoice_id is not None
+        columns = st.columns([0.6, 1.6, 1.6, 2.2, 1.2, 0.9])
+        include = columns[0].checkbox(
+            "Include",
+            value=not ignored,
+            disabled=ignored or invoiced,
+            key=f"sync_include_{preview.layer.id}_{appointment.event_id}",
+            label_visibility="collapsed",
+        )
+        if include:
+            selected.append(appointment)
+        columns[1].write(appointment.start.strftime("%a %d %b · %H:%M"))
+        columns[2].markdown(f"**{appointment.nickname}**")
+        columns[3].write(appointment.raw_title)
+        columns[4].caption(preview.layer.label)
+        if ignored:
+            columns[5].caption("ignored")
+        elif invoiced:
+            columns[5].caption("invoiced")
+        elif existing is not None:
+            columns[5].caption("in vault")
+        else:
+            columns[5].caption("new")
+
+    st.caption(
+        f"Window {start.isoformat()} → {end.isoformat()} · selected events are upserted by "
+        "their provider event id, so re-syncing updates instead of duplicating."
+    )
+
+    if st.button(
+        "Ingest selected",
+        type="primary",
+        disabled=not selected,
+        width="stretch",
+        key="sync_ingest",
+    ):
+        try:
+            summary = ingest_appointments(vault, selected)
+        except OSError as exc:
+            st.error(f"Could not write the vault: {exc}")
+        else:
+            if summary.changed:
+                parts = [f"{summary.added} added", f"{summary.updated} updated"]
+                if summary.skipped_invoiced:
+                    parts.append(f"{summary.skipped_invoiced} already invoiced")
+                flash("Calendar ingested: " + ", ".join(parts) + ".")
+            else:
+                flash("Nothing new to ingest in that selection.", "info")
+            st.session_state.pop(_PREVIEW_KEY, None)
+            st.rerun()
+
+    if st.button("Clear fetched events", key="sync_clear"):
+        st.session_state.pop(_PREVIEW_KEY, None)
+        st.rerun()
 
 
 def render(vault: Vault) -> None:
     st.title("Overview")
-    st.caption("Ingest the mock calendar, resolve nicknames, then generate invoices.")
+    st.caption("Fetch the configured calendar layers, review matched sessions, then ingest them.")
 
     counts = vault.counts()
     unresolved = unresolved_appointments(vault.data.appointments)
@@ -55,107 +207,46 @@ def render(vault: Vault) -> None:
         st.success("Every ingested appointment is matched or intentionally ignored.")
 
     st.divider()
-    st.subheader("Ingest mock calendar")
-    st.caption(
-        "Choose the date range, uncheck anything that should not enter the vault, then ingest. "
-        "Ignored titles stay in the fixture but are skipped by default."
-    )
+    st.subheader("Sync calendars")
 
-    path = mock_calendar_path()
-    try:
-        appointments = _load_events(vault)
-    except (OSError, ValidationError, ValueError) as exc:
-        st.error(f"Could not load the mock calendar: {exc}")
+    layers = vault.settings.calendar.layers
+    enabled = [layer for layer in layers if layer.enabled]
+    if not layers:
+        st.info("No calendar layers configured. Add one under **Settings → Calendar**.")
+        return
+    if not enabled:
+        st.warning("Every calendar layer is disabled. Enable one under **Settings → Calendar**.")
         return
 
-    default_start, default_end = _default_period(appointments)
-    left, right = st.columns(2)
-    start = left.date_input("From", value=default_start, key="ingest_from")
-    end = right.date_input("To", value=default_end, key="ingest_to")
+    st.caption(
+        "Sources: "
+        + ", ".join(
+            f"**{layer.label}** ({PROVIDER_LABELS.get(layer.provider, layer.provider)})"
+            for layer in enabled
+        )
+    )
 
+    default_start, default_end = _default_period(vault)
+    left, right = st.columns(2)
+    start = left.date_input("From", value=default_start, key="sync_from")
+    end = right.date_input("To", value=default_end, key="sync_to")
     if start > end:
         st.error("The start date must be on or before the end date.")
         return
 
-    in_range = sorted(
-        (item for item in appointments if start <= item.local_date <= end),
-        key=lambda item: item.start,
-    )
-    if not in_range:
-        st.info("No mock events fall inside that date range.")
+    signature = _signature(start, end, vault)
+    cached = st.session_state.get(_PREVIEW_KEY)
+    if isinstance(cached, dict) and cached.get("signature") == signature:
+        _render_preview(vault, cached["previews"], cached["errors"], start=start, end=end)
         return
 
-    existing_by_event = {
-        appointment.event_id: appointment for appointment in vault.data.appointments
-    }
-    ignored_in_range = sum(1 for item in in_range if item.status is AppointmentStatus.IGNORED)
-    st.caption(
-        f"{len(in_range)} event{'s' if len(in_range) != 1 else ''} in range · "
-        f"{ignored_in_range} ignored by rules"
-    )
-
-    header = st.columns([0.7, 1.5, 2.5, 1.1])
-    header[0].caption("Include")
-    header[1].caption("When")
-    header[2].caption("Nickname / title")
-    header[3].caption("Vault")
-
-    selected: list[Appointment] = []
-    for appointment in in_range:
-        existing = existing_by_event.get(appointment.event_id)
-        ignored = appointment.status is AppointmentStatus.IGNORED
-        invoiced = existing is not None and existing.invoice_id is not None
-        columns = st.columns([0.7, 1.5, 2.5, 1.1])
-        include = columns[0].checkbox(
-            "Include",
-            value=not ignored,
-            disabled=ignored or invoiced,
-            key=f"ingest_include_{appointment.event_id}",
-            label_visibility="collapsed",
-        )
-        if include:
-            selected.append(appointment)
-        columns[1].write(appointment.start.strftime("%a %d %b · %H:%M"))
-        columns[2].markdown(f"**{appointment.nickname}**  \n{appointment.raw_title}")
-        if ignored:
-            columns[3].caption("ignored")
-        elif invoiced:
-            columns[3].caption("invoiced")
-        elif existing is not None:
-            columns[3].caption("in vault")
-        else:
-            columns[3].caption("new")
-
-    if st.button(
-        "Ingest selected",
-        type="primary",
-        disabled=not selected,
-        width="stretch",
-    ):
-        try:
-            summary = ingest_appointments(vault, selected)
-        except OSError as exc:
-            st.error(f"Could not write the vault: {exc}")
-        else:
-            if summary.changed:
-                parts = [
-                    f"{summary.added} added",
-                    f"{summary.updated} updated",
-                ]
-                if summary.skipped_invoiced:
-                    parts.append(f"{summary.skipped_invoiced} already invoiced")
-                flash("Calendar ingested: " + ", ".join(parts) + ".")
-            else:
-                flash("Nothing new to ingest in that selection.", "info")
-            st.rerun()
-
-    st.caption(f"Source: `{path}`")
-
-    with st.expander("What happens next"):
-        st.markdown(
-            "1. **Ingest** the selected calendar events into the vault.\n"
-            "2. **Resolve** unmatched or ambiguous nicknames in Inbox.\n"
-            "3. **Generate** one draft invoice per client in Invoices.\n"
-            "4. **Approve** a draft to assign its final invoice number.\n\n"
-            "Nothing is sent automatically; PDF and Proton mail drafts come next."
-        )
+    st.caption("Patterns run on the provider's titles. Events that match no pattern are skipped.")
+    if st.button("Fetch events", type="primary", width="stretch", key="sync_fetch"):
+        with st.spinner("Fetching calendar events…"):
+            previews, errors = _fetch(vault, start, end)
+        st.session_state[_PREVIEW_KEY] = {
+            "signature": signature,
+            "previews": previews,
+            "errors": errors,
+        }
+        st.rerun()

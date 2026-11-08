@@ -12,8 +12,7 @@ from bunnypsych.models import (
     CalendarSettings,
     LinkSource,
 )
-from bunnypsych.nickname import parse_nickname
-from bunnypsych.patterns import match_any
+from bunnypsych.patterns import extract_identity, match_any, normalize_title
 from bunnypsych.providers.base import CalendarEvent
 
 
@@ -31,8 +30,8 @@ class LayerPreview:
         return len(self.appointments)
 
 
-def _ignored(nickname: str, ignore_pattern: str) -> bool:
-    return bool(ignore_pattern and re.search(ignore_pattern, nickname, re.IGNORECASE))
+def _ignored(identity: str, ignore_pattern: str) -> bool:
+    return bool(ignore_pattern and re.search(ignore_pattern, identity, re.IGNORECASE))
 
 
 def events_to_appointments(
@@ -58,11 +57,11 @@ def events_to_appointments(
 
         patterns = [p.strip() for p in layer.patterns if p and p.strip()]
         if not patterns:
-            nickname = parse_nickname(event.title, settings.nickname_noise)
-            if not nickname:
+            identity = normalize_title(event.title)
+            if not identity:
                 preview.skipped += 1
                 continue
-            ignored = _ignored(nickname, settings.ignore_titles)
+            ignored = _ignored(identity, settings.ignore_titles)
             status = AppointmentStatus.IGNORED if ignored else AppointmentStatus.UNMATCHED
             if event.status == "cancelled":
                 status = AppointmentStatus.IGNORED
@@ -71,7 +70,7 @@ def events_to_appointments(
                     calendar_id=layer.calendar_id,
                     event_id=event.event_id,
                     recurring_event_id=event.recurring_event_id,
-                    nickname=nickname,
+                    nickname=identity,
                     raw_title=event.title,
                     start=event.start,
                     end=event.end,
@@ -96,18 +95,18 @@ def events_to_appointments(
             continue
 
         _, fields = matched
-        nickname = parse_nickname(fields.get("nickname", ""), settings.nickname_noise)
-        if not nickname:
+        identity = extract_identity(fields)
+        if not identity:
             preview.skipped += 1
             continue
 
-        ignored = _ignored(nickname, settings.ignore_titles)
+        ignored = _ignored(identity, settings.ignore_titles)
         preview.appointments.append(
             Appointment(
                 calendar_id=layer.calendar_id,
                 event_id=event.event_id,
                 recurring_event_id=event.recurring_event_id,
-                nickname=nickname,
+                nickname=identity,
                 raw_title=event.title,
                 start=event.start,
                 end=event.end,

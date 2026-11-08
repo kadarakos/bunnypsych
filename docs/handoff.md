@@ -60,12 +60,9 @@ src/bunnypsych/
   vault.py                  encrypted JSON persistence + client CRUD
   crypto.py                 AES-256-GCM seal/open, scrypt KDF
   config.py                 paths (vault, mock calendar) with env overrides
-  names.py                  normalize_name: NFKC, casefold, collapse, strip edge punctuation
-  nickname.py               parse_nickname: strip noise from calendar titles
-  patterns.py               strict title templates: literal text + (nickname)
+  patterns.py               title templates (literal + single nickname) + name normalization
   calendar_sync.py          provider events → appointments via layer patterns
   google_oauth.py           vault-backed OAuth state and token exchange
-  rules.py                  default ignore-title patterns and noise tokens
   matching.py               nickname → client; sticky manual links; re-match
   ingestion.py              idempotent calendar upsert
   invoicing.py              unbilled lookup, draft generation, numbering, approval
@@ -226,8 +223,8 @@ uses its own `data/demo_vault.bpv`, which is gitignored).
   machinery yet; add one before any breaking schema change. The calendar-layer refactor is one such
   break: old demo vaults must be recreated.
 - **Tests must never touch `data/vault.bpv`.** Always build a vault under `tmp_path`.
-- **`noise_tokens`/`ignore_titles` come from settings**, not constants, so parsing behavior is
-  user-configurable and tests should pass them explicitly.
+- **`ignore_titles` is a user-configurable regex** (default empty, no hardcoded rules). Tests
+  that rely on ignore behavior should pass it explicitly.
 - **OAuth redirect URI must match exactly.** The value registered in Google Cloud and the URL the
   app is actually served from must agree, including scheme, host, port, and trailing slash. If the
   app moves from 8501 to 8502, update both.

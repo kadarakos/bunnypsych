@@ -85,9 +85,9 @@ def test_cancelled_events_are_skipped() -> None:
     assert preview.skipped == 1
 
 
-def test_noise_is_removed_from_the_captured_nickname() -> None:
+def test_captured_identity_is_normalized() -> None:
     preview = events_to_appointments(
-        [_event("Session with Réka (online).")],
+        [_event("Session with   Réka  .")],
         _layer(),
         CalendarSettings(),
     )
@@ -99,7 +99,7 @@ def test_ignore_titles_are_kept_as_ignored() -> None:
     preview = events_to_appointments(
         [_event("Block")],
         _layer(["(nickname)"]),
-        CalendarSettings(),
+        CalendarSettings(ignore_titles=r"^block$"),
     )
 
     appointment = preview.appointments[0]
@@ -143,7 +143,7 @@ def test_fixture_events_match_the_default_catch_all_pattern() -> None:
     preview = events_to_appointments(
         events,
         _layer(["(nickname)"]),
-        CalendarSettings(),
+        CalendarSettings(ignore_titles=r"^(block|hold|busy|unavailable|szünet|ebéd)$"),
     )
 
     assert preview.fetched == 19

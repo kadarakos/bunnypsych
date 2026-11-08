@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any
 
 import streamlit as st
 from pydantic import ValidationError
 
+from bunnypsych.intake import intake_to_client_data, parse_intake_pdf
 from bunnypsych.models import Client, InvoiceItemKind
-from bunnypsych.names import normalize_name
+from bunnypsych.patterns import normalize_name
 from bunnypsych.ui.common import flash, show_validation_error
 from bunnypsych.vault import Vault
 
@@ -189,6 +191,49 @@ def render(vault: Vault) -> None:
             for key, names in sorted(collisions.items()):
                 st.write(f"**{key}** → {', '.join(names)}")
         st.caption("The matching step will ask you to resolve these instead of guessing.")
+
+    with st.expander("Import from intake PDF", expanded=False):
+        uploaded = st.file_uploader("Intake form PDF", type=["pdf"], key="intake_pdf")
+        if uploaded is not None:
+            try:
+                import tempfile
+
+                with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+                    tmp.write(uploaded.getvalue())
+                    tmp_path = tmp.name
+                intake = parse_intake_pdf(Path(tmp_path))
+                data = intake_to_client_data(intake)
+                if not intake.has_any_value:
+                    st.warning(
+                        "No client data found in this PDF. The form looks blank, or the "
+                        "text is not selectable (for example a scan without OCR)."
+                    )
+                elif not data["display_name"]:
+                    st.warning("A client name is required before creating a client.")
+                    st.json(data)
+                else:
+                    st.caption("Parsed intake data")
+                    st.json(data)
+                    if st.button(
+                        "Create client from intake", type="primary", key="create_from_intake"
+                    ):
+                        try:
+                            client = Client(
+                                display_name=data["display_name"],
+                                invoice_name=data["invoice_name"] or data["display_name"],
+                                email=data["email"],
+                                billing_address=data["billing_address"],
+                                notes=data["notes"],
+                            )
+                            vault.add_client(client)
+                            flash(f"Client '{client.display_name}' added from intake PDF.")
+                            st.rerun()
+                        except ValidationError as exc:
+                            show_validation_error(exc)
+                        except OSError as exc:
+                            st.error(f"Could not write the vault: {exc}")
+            except Exception as exc:
+                st.error(f"Failed to parse PDF: {exc}")
 
     with st.expander("Add a new client", expanded=not vault.data.clients):
         _client_form(vault, None, "new_client")

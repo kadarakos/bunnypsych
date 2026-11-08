@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from bunnypsych.names import normalize_name
-from bunnypsych.nickname import parse_nickname
+from bunnypsych.patterns import normalize_name, normalize_title
 
 
 @pytest.mark.parametrize(
@@ -24,28 +23,11 @@ def test_normalize_name(raw: str, expected: str) -> None:
 @pytest.mark.parametrize(
     ("title", "expected"),
     [
-        ("Confirmed: Béla", "Béla"),
-        ("Appointment: Béla", "Béla"),
-        ("Béla (online)", "Béla"),
-        ("Eszter | Zoom", "Eszter"),
-        ("Eszter - first session", "Eszter"),
-        ("Dávid (50 min)", "Dávid"),
-        ("Réka (online)", "Réka"),
-        ("Anna | Zoom", "Anna"),
-        ("Kovács Anna", "Kovács Anna"),
         ("  Anna   Kovács  ", "Anna Kovács"),
-        ("Anna - online session", "Anna"),
-        ("Session: Anna", "Anna"),
-        ("Block", "Block"),
+        ("Kovács Anna", "Kovács Anna"),
+        ("Session with Anna.", "Session with Anna."),
+        ("", ""),
     ],
 )
-def test_parse_nickname(title: str, expected: str) -> None:
-    assert parse_nickname(title) == expected
-
-
-def test_parse_nickname_with_custom_noise() -> None:
-    assert parse_nickname("Anna - intro call", ["intro call"]) == "Anna"
-
-
-def test_parse_nickname_keeps_noise_only_title_as_fallback() -> None:
-    assert parse_nickname("(online)") == "(online)"
+def test_normalize_title(title: str, expected: str) -> None:
+    assert normalize_title(title) == expected

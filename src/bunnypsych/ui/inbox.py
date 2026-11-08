@@ -13,7 +13,7 @@ from bunnypsych.matching import (
     unresolved_appointments,
 )
 from bunnypsych.models import AppointmentStatus, Client, InvoiceItemKind
-from bunnypsych.names import normalize_name
+from bunnypsych.patterns import normalize_name
 from bunnypsych.ui.common import flash, show_validation_error
 from bunnypsych.vault import Vault
 

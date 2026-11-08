@@ -6,7 +6,6 @@ from typing import Any
 
 from bunnypsych.ingestion import ingest_appointments
 from bunnypsych.matching import link_appointment
-from bunnypsych.mocks.calendar import load_mock_calendar, to_appointments
 from bunnypsych.models import (
     Appointment,
     AppointmentStatus,
@@ -117,12 +116,34 @@ def test_already_invoiced_appointment_is_never_changed(tmp_path: Path) -> None:
     assert appointment.invoice_id == "inv_existing"
 
 
-def test_fixture_produces_matched_unknown_and_ambiguous_rows(tmp_path: Path) -> None:
+def test_ingestion_resolves_matched_unknown_and_ambiguous_rows(tmp_path: Path) -> None:
     vault = make_vault(tmp_path)
     vault.add_client(Client(display_name="Béla"))
     vault.add_client(Client(display_name="Kovács Anna", aliases=["Anna"]))
     vault.add_client(Client(display_name="Nagy Anna", aliases=["Anna"]))
-    appointments = to_appointments(load_mock_calendar(FIXTURE))
+
+    # Representative appointments with extracted/clean identities (patterns do extraction).
+    appointments = [
+        make_appointment("Béla", event_id="e1"),
+        make_appointment("Béla", event_id="e2"),
+        make_appointment("Béla", event_id="e3"),
+        make_appointment("Kovács Anna", event_id="e4"),
+        make_appointment("Nagy Anna", event_id="e5"),
+        make_appointment("Nagy Anna", event_id="e6"),
+        make_appointment("Anna", event_id="e7"),
+        make_appointment("Anna", event_id="e8"),
+        make_appointment("Anna", event_id="e9"),
+        make_appointment("Unknown", event_id="e10"),
+        make_appointment("Unknown2", event_id="e11"),
+        make_appointment("Unknown3", event_id="e12"),
+        make_appointment("Unknown4", event_id="e13"),
+        make_appointment("Unknown5", event_id="e14"),
+        make_appointment("Unknown6", event_id="e15"),
+        make_appointment("Unknown7", event_id="e16"),
+        make_appointment("Unknown8", event_id="e17"),
+        make_appointment("Block", event_id="b1", status=AppointmentStatus.IGNORED, link_source=LinkSource.IGNORED),
+        make_appointment("Block", event_id="b2", status=AppointmentStatus.IGNORED, link_source=LinkSource.IGNORED),
+    ]
 
     summary = ingest_appointments(vault, appointments)
 

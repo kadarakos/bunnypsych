@@ -53,7 +53,8 @@ def configure_billing(vault: Vault) -> None:
     vault.settings.billing = BillingSettings(
         full_rate=Decimal("100"),
         sliding_scale_rate=Decimal("40"),
-        payment_terms_days=8,
+        payment_terms_mode="end_of_month_plus_grace",
+        grace_days=7,
         service_label="Psychotherapy session",
         invoice_prefix="BP-",
         invoice_number_format="{year}-{seq:04d}",
@@ -113,7 +114,7 @@ def test_generate_one_draft_per_client_with_item_kind_and_rate(tmp_path: Path) -
     assert anna_invoice.buyer.name == "Kovács Anna"
     assert anna_invoice.seller.name == "BunnyPsych Practice"
     assert anna_invoice.issue_date == date(2026, 10, 1)
-    assert anna_invoice.due_date == date(2026, 10, 9)
+    assert anna_invoice.due_date == date(2026, 11, 7)
     assert [item.kind for item in anna_invoice.items] == [
         InvoiceItemKind.FULL,
         InvoiceItemKind.FULL,

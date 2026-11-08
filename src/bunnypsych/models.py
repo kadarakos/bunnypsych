@@ -22,9 +22,7 @@ from pydantic import (
     model_validator,
 )
 
-from bunnypsych.names import normalize_name
-from bunnypsych.patterns import TemplateError, parse_template
-from bunnypsych.rules import DEFAULT_IGNORE_TITLES, DEFAULT_NICKNAME_NOISE
+from bunnypsych.patterns import TemplateError, normalize_name, parse_template
 
 
 def utcnow() -> datetime:
@@ -203,11 +201,13 @@ class CalendarLayer(StrictModel):
 
 
 class CalendarSettings(StrictModel):
-    ignore_titles: str = DEFAULT_IGNORE_TITLES
+    # Accept legacy `nickname_noise` from older vaults but do not persist it.
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    ignore_titles: str = ""
     ignore_all_day: bool = False
     lookback_days: int = Field(default=90, ge=1, le=730)
     lookahead_days: int = Field(default=30, ge=0, le=365)
-    nickname_noise: list[str] = Field(default_factory=lambda: list(DEFAULT_NICKNAME_NOISE))
     timezone: str = "Europe/Budapest"
     layers: list[CalendarLayer] = Field(
         default_factory=lambda: [

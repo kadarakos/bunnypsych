@@ -33,18 +33,20 @@ def test_fixture_has_known_unknown_and_collision_titles() -> None:
     assert "Réka (online)" in titles
 
 
-def test_to_appointments_parses_nicknames_and_keeps_ignored() -> None:
+def test_to_appointments_normalizes_titles_and_keeps_ignored() -> None:
     calendar = load_mock_calendar(FIXTURE)
     appointments = to_appointments(calendar)
 
     assert len(appointments) == 19
-    assert sum(1 for item in appointments if item.status.value == "ignored") == 2
+    assert sum(1 for item in appointments if item.status.value == "ignored") == 0
+
+    ignored = to_appointments(calendar, ignore_pattern=r"^block$")
+    assert sum(1 for item in ignored if item.status.value == "ignored") == 2
 
     by_title = {item.raw_title: item for item in appointments}
-    assert by_title["Confirmed: Béla"].nickname == "Béla"
-    assert by_title["Eszter | Zoom"].nickname == "Eszter"
-    assert by_title["Dávid (50 min)"].nickname == "Dávid"
-    assert by_title["Eszter - first session"].nickname == "Eszter"
+    # Legacy smart parsing is removed; patterns handle extraction in the main flow.
+    assert by_title["Confirmed: Béla"].nickname == "Confirmed: Béla"
+    assert by_title["Eszter | Zoom"].nickname == "Eszter | Zoom"
     assert by_title["Block"].nickname == "Block"
 
 
