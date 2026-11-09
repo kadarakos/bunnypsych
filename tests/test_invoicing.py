@@ -50,6 +50,9 @@ def make_appointment(
 
 
 def configure_billing(vault: Vault) -> None:
+    vault.settings.practice.name = "BunnyPsych Practice"
+    vault.settings.practice.address = "Practice Street 1\n10115 Berlin"
+    vault.settings.practice.tax_id = "12/345/67890"
     vault.settings.billing = BillingSettings(
         full_rate=Decimal("100"),
         sliding_scale_rate=Decimal("40"),
@@ -58,6 +61,7 @@ def configure_billing(vault: Vault) -> None:
         service_label="Psychotherapy session",
         invoice_prefix="BP-",
         invoice_number_format="{year}-{seq:04d}",
+        tax_note="Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.",
     )
     vault.save()
 
@@ -66,6 +70,7 @@ def make_invoice_ready_data(vault: Vault) -> tuple[Client, Client]:
     anna = vault.add_client(
         Client(
             display_name="Kovács Anna",
+            billing_address="Anna Straße 1\n10115 Berlin",
             full_rate=Decimal("90"),
             default_item_kind=InvoiceItemKind.FULL,
         )
@@ -73,6 +78,7 @@ def make_invoice_ready_data(vault: Vault) -> tuple[Client, Client]:
     bela = vault.add_client(
         Client(
             display_name="Béla",
+            billing_address="Béla Weg 2\n20095 Hamburg",
             sliding_scale_rate=Decimal("30"),
             default_item_kind=InvoiceItemKind.SLIDING_SCALE,
         )
@@ -189,16 +195,19 @@ def test_approval_requires_line_items(tmp_path: Path) -> None:
     vault = make_vault(tmp_path)
     invoice = Invoice(
         client_id="cli_1",
-        seller=PersonSnapshot(name="Practice"),
-        buyer=PersonSnapshot(name="Anna"),
+        seller=PersonSnapshot(
+            name="Practice", address="Practice St 1", tax_id="12/345/67890"
+        ),
+        buyer=PersonSnapshot(name="Anna", address="Anna St 1"),
         period_start=date(2026, 9, 1),
         period_end=date(2026, 9, 30),
         issue_date=date(2026, 10, 1),
         due_date=date(2026, 10, 9),
+        notes="§ 19 UStG",
     )
     vault.data.invoices.append(invoice)
 
-    with pytest.raises(ValueError, match="without line items"):
+    with pytest.raises(ValueError, match="line item"):
         approve_invoice(vault, invoice.id)
 
 

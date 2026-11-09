@@ -10,19 +10,73 @@ from bunnypsych.models import (
     Appointment,
     AppointmentStatus,
     BillingSettings,
+    Client,
     Invoice,
     InvoiceItem,
     InvoiceStatus,
     PersonSnapshot,
+    PracticeSettings,
     utcnow,
 )
 from bunnypsych.vault import Vault
+
+
+_VAGUE_SERVICE_LABELS = {"service", "services", "consulting", "beratung", "leistung"}
 
 
 def _compute_due_date(issue_date: date, billing: BillingSettings) -> date:
     last_day = monthrange(issue_date.year, issue_date.month)[1]
     eom = issue_date.replace(day=last_day)
     return eom + timedelta(days=billing.grace_days)
+
+
+def missing_practice_invoice_fields(practice: PracticeSettings, billing: BillingSettings) -> list[str]:
+    """Required seller/billing fields for a legally complete invoice (e.g. Germany)."""
+    missing: list[str] = []
+    if not practice.name.strip():
+        missing.append("practice name")
+    if not practice.address.strip():
+        missing.append("practice address")
+    if not practice.tax_id.strip():
+        missing.append("tax number / VAT ID (Steuernummer or USt-IdNr.)")
+    label = (billing.service_label or "").strip()
+    if not label:
+        missing.append("service description (Settings → Billing → Service label)")
+    elif label.casefold() in _VAGUE_SERVICE_LABELS:
+        missing.append(
+            f"service description is too vague ({label!r}); use a clear description "
+            "(e.g. 'Psychotherapy session')"
+        )
+    if billing.vat_rate == 0 and not (billing.tax_note or "").strip():
+        missing.append(
+            "VAT/tax legal reference when VAT is 0% (Settings → Billing → VAT / tax note, "
+            "e.g. § 19 UStG reference if applicable)"
+        )
+    return missing
+
+
+def missing_client_invoice_fields(client: Client) -> list[str]:
+    """Required buyer fields for a legally complete invoice."""
+    missing: list[str] = []
+    name = (client.invoice_name or client.display_name or "").strip()
+    if not name:
+        missing.append("client name")
+    if not (client.billing_address or "").strip():
+        missing.append("billing address")
+    return missing
+
+
+def invoice_generation_issues(vault: Vault, clients: list[Client] | None = None) -> list[str]:
+    """Human-readable issues that prevent generating complete invoices."""
+    issues: list[str] = []
+    practice_missing = missing_practice_invoice_fields(vault.settings.practice, vault.settings.billing)
+    if practice_missing:
+        issues.append("Practice (seller): " + ", ".join(practice_missing))
+    for client in clients or []:
+        client_missing = missing_client_invoice_fields(client)
+        if client_missing:
+            issues.append(f"Client {client.display_name!r}: " + ", ".join(client_missing))
+    return issues
 
 
 def unbilled_appointments(
@@ -71,6 +125,14 @@ def generate_draft_invoices(
         client_id = appointment.client_id
         if client_id is not None:
             grouped.setdefault(client_id, []).append(appointment)
+
+    affected_clients = [c for cid in grouped if (c := vault.get_client(cid)) is not None]
+    issues = invoice_generation_issues(vault, affected_clients)
+    if issues:
+        raise ValueError(
+            "Cannot generate invoices because required details are missing:\n- "
+            + "\n- ".join(issues)
+        )
 
     created: list[Invoice] = []
     for client_id, sessions in grouped.items():
@@ -139,6 +201,28 @@ def next_invoice_number(vault: Vault, year: int) -> tuple[str, int]:
     return f"{billing.invoice_prefix}{formatted}", sequence
 
 
+def invoice_completeness_issues(invoice: Invoice) -> list[str]:
+    """Required fields for a complete, approvable invoice (e.g. Germany)."""
+    issues: list[str] = []
+    if not (invoice.seller.name or "").strip():
+        issues.append("seller name")
+    if not (invoice.seller.address or "").strip():
+        issues.append("seller address")
+    if not (invoice.seller.tax_id or "").strip():
+        issues.append("seller tax number / VAT ID")
+    if not (invoice.buyer.name or "").strip():
+        issues.append("client name")
+    if not (invoice.buyer.address or "").strip():
+        issues.append("client billing address")
+    if invoice.vat_rate == 0 and not (invoice.notes or "").strip():
+        issues.append("VAT/tax legal reference when VAT is 0%")
+    if not invoice.items:
+        issues.append("at least one line item")
+    elif any(not (item.description or "").strip() for item in invoice.items):
+        issues.append("clear service description for every line item")
+    return issues
+
+
 def approve_invoice(vault: Vault, invoice_id: str) -> Invoice:
     """Assign a number and lock a draft invoice. Numbers are consumed only here."""
     invoice = next(
@@ -149,8 +233,12 @@ def approve_invoice(vault: Vault, invoice_id: str) -> Invoice:
         raise ValueError("Invoice not found.")
     if invoice.status is not InvoiceStatus.DRAFT:
         raise ValueError("Only draft invoices can be approved.")
-    if not invoice.items:
-        raise ValueError("Cannot approve an invoice without line items.")
+    issues = invoice_completeness_issues(invoice)
+    if issues:
+        raise ValueError(
+            "Cannot approve an incomplete invoice. Fix Settings/Client details and "
+            "regenerate the draft:\n- " + "\n- ".join(issues)
+        )
 
     number, sequence = next_invoice_number(vault, invoice.issue_date.year)
     invoice.number = number

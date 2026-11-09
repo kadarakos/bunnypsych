@@ -92,7 +92,7 @@ def _client_form(vault: Vault, client: Client | None, prefix: str) -> None:
         tax_id = right.text_input("Tax ID", value=tax_id, key=f"{prefix}_tax_id")
 
         billing_address = st.text_area(
-            "Billing address",
+            "Billing address (required for invoices)",
             value=billing_address,
             height=90,
             key=f"{prefix}_billing_address",

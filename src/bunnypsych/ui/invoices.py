@@ -9,6 +9,7 @@ import streamlit as st
 from bunnypsych.invoicing import (
     approve_invoice,
     generate_draft_invoices,
+    invoice_generation_issues,
     unbilled_appointments,
 )
 from bunnypsych.matching import unresolved_appointments
@@ -168,7 +169,25 @@ def render(vault: Vault) -> None:
             f"{expected:.2f} {vault.settings.billing.currency} before VAT. "
             "Change a client's default type or rate under Clients."
         )
-        if st.button("Generate draft invoices", type="primary", width="stretch"):
+        affected = []
+        seen: set[str] = set()
+        for appointment in sessions:
+            cid = appointment.client_id or ""
+            if cid and cid not in seen and (client := vault.get_client(cid)) is not None:
+                seen.add(cid)
+                affected.append(client)
+        issues = invoice_generation_issues(vault, affected)
+        if issues:
+            st.error(
+                "Cannot generate complete invoices until required details are set (DE):\n\n"
+                + "\n".join(f"- {issue}" for issue in issues)
+            )
+        if st.button(
+            "Generate draft invoices",
+            type="primary",
+            width="stretch",
+            disabled=bool(issues),
+        ):
             try:
                 created = generate_draft_invoices(vault, start, end)
             except (OSError, ValueError) as exc:
