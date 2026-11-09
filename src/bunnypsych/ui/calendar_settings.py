@@ -188,13 +188,10 @@ def _replace_layer(vault: Vault, updated: CalendarLayer) -> None:
 
 def _layer_card(vault: Vault, layer: CalendarLayer) -> None:
     title = f"{layer.label} · {PROVIDER_LABELS.get(layer.provider, layer.provider)}"
-    if not layer.enabled:
-        title += " (disabled)"
     key = f"layer_{layer.id}"
 
     with st.expander(title):
         st.caption(f"Calendar ID: `{layer.calendar_id}`")
-        enabled = st.checkbox("Enabled", value=layer.enabled, key=f"{key}_enabled")
         label = st.text_input("Label", value=layer.label, key=f"{key}_label")
         timezone = st.text_input(
             "Timezone override",
@@ -230,7 +227,7 @@ def _layer_card(vault: Vault, layer: CalendarLayer) -> None:
                     label=label,
                     timezone=timezone,
                     patterns=patterns,
-                    enabled=enabled,
+                    enabled=True,
                 )
             except ValidationError as exc:
                 show_validation_error(exc)

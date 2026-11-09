@@ -36,23 +36,30 @@ def _save(vault: Vault, action: str, message: str) -> None:
     st.rerun()
 
 
+_SETTINGS_TABS = ["Practice", "Billing", "Calendar", "Mail", "Vault"]
+
+
 def render(vault: Vault) -> None:
     st.title("Settings")
     st.caption("Everything on this page is stored inside the encrypted vault.")
 
-    practice_tab, billing_tab, calendar_tab, mail_tab, data_tab = st.tabs(
-        ["Practice", "Billing", "Calendar", "Mail", "Vault"]
+    tab = st.radio(
+        "Settings section",
+        options=_SETTINGS_TABS,
+        horizontal=True,
+        key="settings_tab",
+        label_visibility="collapsed",
     )
 
-    with practice_tab:
+    if tab == "Practice":
         _practice(vault)
-    with billing_tab:
+    elif tab == "Billing":
         _billing(vault)
-    with calendar_tab:
+    elif tab == "Calendar":
         _calendar(vault)
-    with mail_tab:
+    elif tab == "Mail":
         _mail(vault)
-    with data_tab:
+    else:
         _data(vault)
 
 
@@ -62,13 +69,20 @@ def _practice(vault: Vault) -> None:
     st.caption("These appear as the seller on invoices and in email templates.")
 
     with st.form("practice_settings"):
-        name = st.text_input("Practice name", value=settings.name)
+        name = st.text_input(
+            "Practice name (required for invoices)", value=settings.name
+        )
         left, right = st.columns(2)
         email = left.text_input("Email", value=settings.email)
         phone = right.text_input("Phone", value=settings.phone)
-        address = st.text_area("Address", value=settings.address, height=100)
+        address = st.text_area(
+            "Address (required for invoices)", value=settings.address, height=100
+        )
         left, right = st.columns(2)
-        tax_id = left.text_input("Tax ID", value=settings.tax_id)
+        tax_id = left.text_input(
+            "Tax number / VAT ID (required, e.g. Steuernummer or USt-IdNr.)",
+            value=settings.tax_id,
+        )
         footer = st.text_area(
             "Invoice footer",
             value=settings.invoice_footer,
@@ -172,9 +186,9 @@ def _billing(vault: Vault) -> None:
         service_label = right.text_input("Service label", value=settings.service_label)
 
         tax_note = st.text_input(
-            "VAT / tax note",
+            "VAT / tax note (required when VAT is 0%)",
             value=settings.tax_note,
-            help="Shown on the invoice, for example a tax-exemption statement.",
+            help="Shown on the invoice, e.g. a legal reference such as a § 19 UStG exemption statement where applicable.",
         )
 
         left, right = st.columns(2)

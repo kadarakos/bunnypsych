@@ -60,10 +60,11 @@ def test_settings_render_bank_and_two_rate_fields(tmp_path: Path, monkeypatch) -
     assert not at.exception
     assert at.title[0].value == "Settings"
     text_labels = {item.label for item in at.text_input}
+    assert {"IBAN", "BIC"} <= text_labels
+
+    at.radio(key="settings_tab").set_value("Billing").run()
     number_labels = {item.label for item in at.number_input}
     select_labels = {item.label for item in at.selectbox}
-
-    assert {"IBAN", "BIC"} <= text_labels
     assert {"Full rate", "Sliding scale rate"} <= number_labels
     assert "Default invoice item type" in select_labels
 
@@ -101,6 +102,7 @@ def test_add_client_through_the_ui(tmp_path: Path, monkeypatch) -> None:
 def test_calendar_settings_renders_google_and_layer_controls(tmp_path: Path, monkeypatch) -> None:
     at, _ = _unlocked_app(tmp_path, monkeypatch)
     at.radio[0].set_value("Settings").run()
+    at.radio(key="settings_tab").set_value("Calendar").run()
 
     assert not at.exception
     assert any(item.value == "Google account" for item in at.subheader)
@@ -115,7 +117,6 @@ def test_overview_ingests_only_checked_events(tmp_path: Path, monkeypatch) -> No
     at, vault = _unlocked_app(tmp_path, monkeypatch)
 
     assert not at.exception
-    assert at.title[0].value == "Overview"
     assert any(button.label == "Fetch events" for button in at.button)
     assert vault.data.appointments == []
 
@@ -160,7 +161,12 @@ def test_inbox_quick_create_links_matching_events(tmp_path: Path, monkeypatch) -
 
 def test_full_invoice_workflow_through_the_ui(tmp_path: Path, monkeypatch) -> None:
     at, vault = _unlocked_app(tmp_path, monkeypatch)
-    vault.add_client(Client(display_name="Béla"))
+    vault.settings.practice.name = "BunnyPsych Practice"
+    vault.settings.practice.address = "Practice Street 1\n10115 Berlin"
+    vault.settings.practice.tax_id = "12/345/67890"
+    vault.settings.billing.tax_note = "Gemäß § 19 UStG wird keine Umsatzsteuer berechnet."
+    vault.add_client(Client(display_name="Béla", billing_address="Béla Weg 2\n20095 Hamburg"))
+    vault.save()
     at.run()
 
     _fetch_events(at)

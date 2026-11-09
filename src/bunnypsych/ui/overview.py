@@ -27,50 +27,53 @@ def _default_period(vault: Vault) -> tuple[date, date]:
     )
 
 
-def _signature(start: date, end: date, vault: Vault) -> tuple:
+def _signature(start: date, end: date, vault: Vault, layer_id: str) -> tuple:
     calendar = vault.settings.calendar
+    layer = next((item for item in calendar.layers if item.id == layer_id), None)
+    layer_sig = None
+    if layer is not None:
+        layer_sig = (
+            layer.id,
+            layer.provider,
+            layer.calendar_id,
+            layer.timezone,
+            tuple(layer.patterns),
+        )
     return (
         start.isoformat(),
         end.isoformat(),
         calendar.ignore_titles,
         calendar.ignore_all_day,
         calendar.timezone,
-        tuple(
-            (
-                layer.id,
-                layer.provider,
-                layer.calendar_id,
-                layer.timezone,
-                layer.enabled,
-                tuple(layer.patterns),
-            )
-            for layer in calendar.layers
-        ),
+        layer_id,
+        layer_sig,
     )
 
 
-def _fetch(vault: Vault, start: date, end: date) -> tuple[list[LayerPreview], list[str]]:
+def _fetch(
+    vault: Vault, start: date, end: date, *, layer_id: str
+) -> tuple[list[LayerPreview], list[str]]:
     previews: list[LayerPreview] = []
     errors: list[str] = []
     calendar = vault.settings.calendar
+    layer = next((item for item in calendar.layers if item.id == layer_id), None)
+    if layer is None:
+        return previews, [f"Calendar layer not found: {layer_id}"]
 
-    for layer in calendar.layers:
-        if not layer.enabled:
-            continue
-        try:
-            provider = build_provider(
-                layer.provider,
-                vault.settings,
-                timezone=layer.timezone or calendar.timezone,
-            )
-            events = provider.fetch_events(layer.calendar_id, start, end)
-            previews.append(events_to_appointments(events, layer, calendar))
-            refreshed = provider_account(provider)
-            if refreshed is not None and refreshed != calendar.google_account:
-                calendar.google_account = refreshed
-                vault.save()
-        except (ProviderError, OSError, ValueError) as exc:
-            errors.append(f"{layer.label}: {exc}")
+    try:
+        provider = build_provider(
+            layer.provider,
+            vault.settings,
+            timezone=layer.timezone or calendar.timezone,
+        )
+        events = provider.fetch_events(layer.calendar_id, start, end)
+        previews.append(events_to_appointments(events, layer, calendar))
+        refreshed = provider_account(provider)
+        if refreshed is not None and refreshed != calendar.google_account:
+            calendar.google_account = refreshed
+            vault.save()
+    except (ProviderError, OSError, ValueError) as exc:
+        errors.append(f"{layer.label}: {exc}")
     return previews, errors
 
 
@@ -187,7 +190,6 @@ def _render_preview(
 
 
 def render(vault: Vault) -> None:
-    st.title("Overview")
     st.caption("Fetch the configured calendar layers, review matched sessions, then ingest them.")
 
     counts = vault.counts()
@@ -210,21 +212,28 @@ def render(vault: Vault) -> None:
     st.subheader("Sync calendars")
 
     layers = vault.settings.calendar.layers
-    enabled = [layer for layer in layers if layer.enabled]
     if not layers:
         st.info("No calendar layers configured. Add one under **Settings → Calendar**.")
         return
-    if not enabled:
-        st.warning("Every calendar layer is disabled. Enable one under **Settings → Calendar**.")
-        return
 
-    st.caption(
-        "Sources: "
-        + ", ".join(
-            f"**{layer.label}** ({PROVIDER_LABELS.get(layer.provider, layer.provider)})"
-            for layer in enabled
-        )
+    layer_options = {
+        f"{layer.label} ({PROVIDER_LABELS.get(layer.provider, layer.provider)})": layer.id
+        for layer in layers
+    }
+    labels = list(layer_options)
+    current = st.session_state.get("sync_layer_id")
+    default_index = 0
+    if current in layer_options.values():
+        default_index = list(layer_options.values()).index(current)
+    chosen_label = st.selectbox(
+        "Calendar",
+        options=labels,
+        index=default_index,
+        key="sync_layer_label",
+        help="Pick one calendar to fetch and ingest.",
     )
+    layer_id = layer_options[chosen_label]
+    st.session_state["sync_layer_id"] = layer_id
 
     default_start, default_end = _default_period(vault)
     left, right = st.columns(2)
@@ -234,7 +243,7 @@ def render(vault: Vault) -> None:
         st.error("The start date must be on or before the end date.")
         return
 
-    signature = _signature(start, end, vault)
+    signature = _signature(start, end, vault, layer_id)
     cached = st.session_state.get(_PREVIEW_KEY)
     if isinstance(cached, dict) and cached.get("signature") == signature:
         _render_preview(vault, cached["previews"], cached["errors"], start=start, end=end)
@@ -243,7 +252,7 @@ def render(vault: Vault) -> None:
     st.caption("Patterns run on the provider's titles. Events that match no pattern are skipped.")
     if st.button("Fetch events", type="primary", width="stretch", key="sync_fetch"):
         with st.spinner("Fetching calendar events…"):
-            previews, errors = _fetch(vault, start, end)
+            previews, errors = _fetch(vault, start, end, layer_id=layer_id)
         st.session_state[_PREVIEW_KEY] = {
             "signature": signature,
             "previews": previews,

@@ -8,8 +8,9 @@ runOnSave = true
 gatherUsageStats = false
 
 [theme]
-base = "light"
-primaryColor = "#2F6F6A"
-backgroundColor = "#FAF8F3"
-secondaryBackgroundColor = "#EFEAE0"
-textColor = "#26231E"
+base = "dark"
+primaryColor = "#B88F3A"
+backgroundColor = "#151311"
+secondaryBackgroundColor = "#1E1B17"
+textColor = "#D8D2C8"
+font = "sans serif"
