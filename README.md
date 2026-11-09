@@ -21,30 +21,48 @@ draft invoice per client → **approve** to assign the final number.
 Proton Mail is still not connected; mail drafts remain the next milestone. Google access is
 read-only and uses the `calendar.readonly` scope.
 
-## Quick start
+## Setup (new machine)
 
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.15+ (uv handles the interpreter).
+**Repo:** <https://codeberg.org/kadar_akos/bunnypsych>
+
+Requires [uv](https://docs.astral.sh/uv/). Python 3.15+ is declared in `pyproject.toml` (uv can
+install/manage it).
 
 ```powershell
+git clone https://codeberg.org/kadar_akos/bunnypsych.git
+cd bunnypsych
 uv sync
 uv run streamlit run app.py
 ```
 
-Open <http://127.0.0.1:8501>. On first launch the app asks you to create an encrypted vault and
-choose a passphrase. **The passphrase is never stored — losing it means losing the data.**
+Open <http://127.0.0.1:8501> (default). On first launch the app asks you to create an encrypted
+vault and choose a passphrase. **The passphrase is never stored — losing it means losing the
+data.** Local vault/config data lives under `data/` and `config/` and is gitignored.
 
-Then, on the Overview page:
+### PDF invoices (Typst)
 
-1. Pick a date range (the default is today minus the configured lookback through today plus the
-   lookahead).
-2. Click **Fetch events** to run the enabled calendar layers and their title patterns.
+Approved invoices can be downloaded as PDF via [Typst](https://typst.app/). The bundled Typst
+binary is **not** committed — install `typst` and make sure it’s on your `PATH`, or set
+`TYPST_PATH` to the `typst` executable. If Typst isn’t available, the UI shows a clear error on
+download.
+
+### Google Calendar (optional)
+
+Google Calendar access is read-only (OAuth). Put credentials in `config/google_oauth.json` or
+configure via environment/Settings as described in [docs/google-setup.md](docs/google-setup.md),
+then connect a Google account and add a layer under **Settings → Calendar**. Never commit
+`config/` or real vault files.
+
+## Quick start (workflow)
+
+The default vault starts with a mock calendar layer so the demo works without credentials.
+
+1. Open **Overview / Sync calendars**, pick a calendar and date range.
+2. Click **Fetch events** to run the layer’s title patterns.
 3. Uncheck anything you do not want to bill, then click **Ingest selected**.
-4. Open **Inbox** to create clients for unknown names and resolve the deliberate "Anna" collision.
-5. Open **Invoices**, generate drafts, and approve one to watch the number get assigned.
-
-The default vault starts with a mock calendar layer so the demo works without credentials. To use
-Google Calendar, follow [docs/google-setup.md](docs/google-setup.md), then add a Google layer under
-**Settings → Calendar**.
+4. Open **Inbox** to create/link clients and resolve ambiguous nicknames.
+5. Open **Invoices**, pick a period, **Generate draft invoices**, fill any missing required
+   details (seller/client/tax/VAT note) if prompted, then **Approve** and **Download PDF**.
 
 ## How it works
 
