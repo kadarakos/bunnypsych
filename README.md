@@ -25,8 +25,36 @@ read-only and uses the `calendar.readonly` scope.
 
 **Repo:** <https://codeberg.org/kadar_akos/bunnypsych>
 
-Requires [uv](https://docs.astral.sh/uv/). Python 3.15+ is declared in `pyproject.toml` (uv can
-install/manage it).
+Everything is installed and launched with one script. The only prerequisites are a POSIX shell
+(Linux/macOS; on Windows use Git Bash/WSL or the PowerShell instructions below) and either
+`curl` or `wget`:
+
+```bash
+git clone https://codeberg.org/kadar_akos/bunnypsych.git
+cd bunnypsych
+chmod +x setup.sh run.sh
+./setup.sh
+```
+
+`setup.sh` will:
+
+1. install [uv](https://docs.astral.sh/uv/) if it is missing (official standalone installer),
+2. install the required Python (from `.python-version`) via uv,
+3. sync all dependencies from the lockfile (`uv sync`),
+4. try to install Typst for invoice PDFs (best effort via cargo; see below),
+5. launch the app in your browser.
+
+Use `./setup.sh --check` to verify the environment without installing anything, and `./run.sh`
+as the lightweight launcher once everything is installed. On Linux, double-clicking `setup.sh` /
+`run.sh` works in most file managers (choose “Run” / “Run in Terminal”, and allow executing the
+file once). Streamlit binds to <http://127.0.0.1:8501> by default.
+
+On first launch the app asks you to create an encrypted vault and choose a passphrase. **The
+passphrase is never stored — losing it means losing the data.** Local vault/config data lives
+under `data/` and `config/` and is gitignored.
+
+<details>
+<summary>Windows (PowerShell) quick start</summary>
 
 ```powershell
 git clone https://codeberg.org/kadar_akos/bunnypsych.git
@@ -35,23 +63,63 @@ uv sync
 uv run streamlit run app.py
 ```
 
-Open <http://127.0.0.1:8501> (default). On first launch the app asks you to create an encrypted
-vault and choose a passphrase. **The passphrase is never stored — losing it means losing the
-data.** Local vault/config data lives under `data/` and `config/` and is gitignored.
+Install [uv](https://docs.astral.sh/uv/) first if you do not have it.
+</details>
+
+### Google Calendar (optional, read-only)
+
+The mock calendar works without any credentials. To connect your real Google Calendar you need
+**Google OAuth client credentials**. This is the only secret the app needs.
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and **enable
+   the Google Calendar API** (APIs & Services → Library).
+2. Create an **OAuth client ID** of type **Web application**
+   (APIs & Services → Credentials → Create credentials). Add your Google account as a **test
+   user** on the OAuth consent screen while the app is in *Testing* mode.
+3. Register the **redirect URI** the app uses, by default
+   `http://127.0.0.1:8501/` (same host/port where Streamlit runs). The app shows the exact URI
+   to register under **Settings → Calendar → OAuth client settings**.
+4. Provide the credentials in **one** of these ways (all gitignored/encrypted — never commit
+   them):
+   - **Config file (recommended):** create `config/google_oauth.json` in the repo root’s
+     `config/` folder:
+
+     ```json
+     {
+       "google_client_id": "1234567890-abc.apps.googleusercontent.com",
+       "google_client_secret": "GOCSPX-xxxxxxxxxxxxxxxx",
+       "google_redirect_uri": "http://127.0.0.1:8501/"
+     }
+     ```
+
+     (`client_id` / `client_secret` / `redirect_uri` are accepted as aliases.)
+   - **Environment / `.env`:** copy `.env.example` to `.env` in the project root and set
+     `BUNNYPSYCH_GOOGLE_CLIENT_ID`, `BUNNYPSYCH_GOOGLE_CLIENT_SECRET`,
+     `BUNNYPSYCH_GOOGLE_REDIRECT_URI` (or the `GOOGLE_*` equivalents).
+   - **In the app:** **Settings → Calendar → OAuth client settings**, then save (stored inside
+     the encrypted vault).
+5. In the app: **Settings → Calendar → Connect Google account**, complete Google’s consent
+   screen (Calendar read-only scope). Access/refresh tokens are stored inside the encrypted
+   vault. If you see a *403 insufficient authentication scopes* error, Disconnect and Connect
+   again so the Calendar scope is granted afresh.
+
+See [docs/google-setup.md](docs/google-setup.md) for the full walkthrough, including
+testing-mode refresh-token expiry (tokens can expire after ~7 days while your Google app is in
+Testing mode — just connect again).
+
+### Migrating existing data (optional)
+
+Clients, appointments, invoices, settings, and connected Google tokens all live inside the
+encrypted vault `data/vault.bpv`. To move them to another machine, copy `data/vault.bpv`
+(and optionally `data/vault.bpv.bak`) securely and unlock it with the same passphrase.
+Otherwise the app starts with a fresh vault.
 
 ### PDF invoices (Typst)
 
 Approved invoices can be downloaded as PDF via [Typst](https://typst.app/). The bundled Typst
 binary is **not** committed — install `typst` and make sure it’s on your `PATH`, or set
-`TYPST_PATH` to the `typst` executable. If Typst isn’t available, the UI shows a clear error on
-download.
-
-### Google Calendar (optional)
-
-Google Calendar access is read-only (OAuth). Put credentials in `config/google_oauth.json` or
-configure via environment/Settings as described in [docs/google-setup.md](docs/google-setup.md),
-then connect a Google account and add a layer under **Settings → Calendar**. Never commit
-`config/` or real vault files.
+`TYPST_PATH` to the `typst` executable. `setup.sh` attempts a best-effort install via cargo.
+If Typst isn’t available, the UI shows a clear error on download.
 
 ## Quick start (workflow)
 
