@@ -36,7 +36,8 @@ chmod +x setup.sh run.sh
 1. install [uv](https://docs.astral.sh/uv/) if it is missing (official standalone installer),
 2. install the required Python (from `.python-version`) via uv,
 3. sync all dependencies from the lockfile (`uv sync`),
-4. try to install Typst for invoice PDFs (best effort via cargo; see below),
+4. install Typst for invoice PDFs by downloading the official release binary into
+   `~/.local/bin` (no Rust/cargo needed; see below),
 5. launch the app in your browser.
 
 Use `./setup.sh --check` to verify the environment without installing anything, and `./run.sh`
@@ -112,9 +113,12 @@ Otherwise the app starts with a fresh vault.
 ### PDF invoices (Typst)
 
 Approved invoices can be downloaded as PDF via [Typst](https://typst.app/). The bundled Typst
-binary is **not** committed — install `typst` and make sure it’s on your `PATH`, or set
-`TYPST_PATH` to the `typst` executable. `setup.sh` attempts a best-effort install via cargo.
-If Typst isn’t available, the UI shows a clear error on download.
+binary is **not** committed — `setup.sh` downloads the matching official release binary for
+Linux/macOS/Windows into `~/.local/bin` (x86_64 and ARM), adds it to `PATH`, and sets
+`TYPST_PATH` for the app. No Rust/cargo is required; if the download fails it falls back to
+`cargo install typst-cli` when available. You can also install Typst yourself and put it on
+`PATH` or point `TYPST_PATH` at the executable. If Typst isn’t available, the UI shows a clear
+error on download.
 
 ## Quick start (workflow)
 

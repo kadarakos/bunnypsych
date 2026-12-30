@@ -9,7 +9,8 @@
 #   1. Ensures `uv` is installed (installs the official standalone installer if missing).
 #   2. Ensures a Python 3.15+ is available (uv manages the interpreter from .python-version).
 #   3. Runs `uv sync` (creates/updates .venv with all dependencies from the lockfile).
-#   4. Ensures Typst is available for invoice PDFs (best effort, non-fatal if missing).
+#   4. Ensures Typst is available for invoice PDFs (downloads the official release
+#      binary into ~/.local/bin; best effort, non-fatal if missing).
 #   5. Launches the Streamlit app (opens the browser automatically).
 
 set -euo pipefail
@@ -75,23 +76,137 @@ ensure_deps() {
 
 # --------------------------------------------------------------- 4. typst
 
-ensure_typst() {
-  if [ -n "${TYPST_PATH:-}" ] && command -v "$(basename "${TYPST_PATH:-}")" >/dev/null 2>&1; then
+TYPST_INSTALL_DIR="${HOME}/.local/bin"
+
+typst_ready() {
+  if [ -n "${TYPST_PATH:-}" ] && [ -x "$TYPST_PATH" ]; then
     say "Typst: TYPST_PATH is set (${TYPST_PATH})"
     return 0
   fi
+  if [ -x "$TYPST_INSTALL_DIR/typst" ] || [ -x "$TYPST_INSTALL_DIR/typst.exe" ]; then
+    local bin
+    bin="$TYPST_INSTALL_DIR/typst"
+    [ -x "$bin" ] || bin="$TYPST_INSTALL_DIR/typst.exe"
+    PATH="$TYPST_INSTALL_DIR:$PATH"
+    export PATH
+    if command -v cygpath >/dev/null 2>&1; then
+      TYPST_PATH="$(cygpath -w "$bin")"
+    else
+      TYPST_PATH="$bin"
+    fi
+    export TYPST_PATH
+    say "Typst found: $("$bin" --version) (${TYPST_PATH})"
+    return 0
+  fi
   if command -v typst >/dev/null 2>&1; then
+    TYPST_PATH="$(command -v typst)"
+    export TYPST_PATH
     say "Typst found: $(typst --version)"
+    return 0
+  fi
+  return 1
+}
+
+typst_target() {
+  local os arch
+  os="$(uname -s)"
+  arch="$(uname -m)"
+  case "$os" in
+    Linux)
+      case "$arch" in
+        x86_64|amd64) echo "typst-x86_64-unknown-linux-musl"; return 0 ;;
+        aarch64|arm64) echo "typst-aarch64-unknown-linux-musl"; return 0 ;;
+        armv7l) echo "typst-armv7-unknown-linux-musleabi"; return 0 ;;
+      esac ;;
+    Darwin)
+      case "$arch" in
+        x86_64) echo "typst-x86_64-apple-darwin"; return 0 ;;
+        arm64|aarch64) echo "typst-aarch64-apple-darwin"; return 0 ;;
+      esac ;;
+    MINGW*|MSYS*|CYGWIN*)
+      case "$arch" in
+        x86_64) echo "typst-x86_64-pc-windows-msvc"; return 0 ;;
+        aarch64|arm64) echo "typst-aarch64-pc-windows-msvc"; return 0 ;;
+      esac ;;
+  esac
+  return 1
+}
+
+install_typst_release() {
+  local target ext url tmpdir archive extracted dest
+  target="$(typst_target || true)"
+  if [ -z "$target" ]; then
+    warn "Unsupported platform for automatic Typst install: $(uname -s) $(uname -m)"
+    return 1
+  fi
+  case "$target" in
+    *windows*) ext="zip" ;;
+    *) ext="tar.xz" ;;
+  esac
+  url="https://github.com/typst/typst/releases/latest/download/${target}.${ext}"
+  say "Installing Typst from official release (${target})..."
+
+  tmpdir="$(mktemp -d)"
+  archive="$tmpdir/typst.$ext"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fLsS --retry 2 -o "$archive" "$url" || { rm -rf "$tmpdir"; warn "Typst download failed: $url"; return 1; }
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$archive" "$url" || { rm -rf "$tmpdir"; warn "Typst download failed: $url"; return 1; }
+  else
+    rm -rf "$tmpdir"
+    warn "Neither curl nor wget found; cannot download Typst."
+    return 1
+  fi
+
+  case "$ext" in
+    tar.xz)
+      tar -xf "$archive" -C "$tmpdir" || { rm -rf "$tmpdir"; warn "Could not extract Typst archive."; return 1; }
+      extracted="$(find "$tmpdir" -type f -name typst -print -quit)"
+      ;;
+    zip)
+      command -v unzip >/dev/null 2>&1 || { rm -rf "$tmpdir"; warn "unzip not found; cannot extract Typst zip."; return 1; }
+      unzip -q -o "$archive" -d "$tmpdir" || { rm -rf "$tmpdir"; warn "Could not extract Typst zip."; return 1; }
+      extracted="$(find "$tmpdir" -type f -name typst.exe -print -quit)"
+      ;;
+  esac
+  if [ -z "$extracted" ] || [ ! -f "$extracted" ]; then
+    rm -rf "$tmpdir"
+    warn "Typst binary not found in downloaded archive."
+    return 1
+  fi
+
+  mkdir -p "$TYPST_INSTALL_DIR"
+  dest="$TYPST_INSTALL_DIR/$(basename "$extracted")"
+  cp "$extracted" "$dest" && chmod +x "$dest" || { rm -rf "$tmpdir"; warn "Could not install Typst into $TYPST_INSTALL_DIR"; return 1; }
+  rm -rf "$tmpdir"
+
+  PATH="$TYPST_INSTALL_DIR:$PATH"
+  export PATH
+  if command -v cygpath >/dev/null 2>&1; then
+    TYPST_PATH="$(cygpath -w "$dest")"
+  else
+    TYPST_PATH="$dest"
+  fi
+  export TYPST_PATH
+  say "Typst installed: $("$dest" --version) (${TYPST_PATH})"
+}
+
+ensure_typst() {
+  if typst_ready; then
     return 0
   fi
   [ "$CHECK_ONLY" = "1" ] && { warn "Typst is NOT installed (needed only for invoice PDF download)."; return 1; }
 
-  say "Typst not found — attempting install via cargo (best effort)..."
-  if command -v cargo >/dev/null 2>&1; then
-    cargo install typst-cli --locked || warn "cargo install failed; install Typst manually: https://github.com/typst/typst/releases"
-  else
-    warn "cargo not found. Install Typst manually for invoice PDFs: https://github.com/typst/typst/releases"
+  if install_typst_release; then
+    return 0
   fi
+
+  say "Trying cargo install typst-cli as a fallback..."
+  if command -v cargo >/dev/null 2>&1; then
+    cargo install typst-cli --locked && return 0
+  fi
+  warn "Typst could not be installed automatically. Install it manually for invoice PDFs: https://github.com/typst/typst/releases"
+  return 1
 }
 
 # --------------------------------------------------------------- 5. run
