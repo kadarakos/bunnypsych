@@ -1,13 +1,10 @@
 # BunnyPsych
 
 A local, single-therapist invoicing workflow for a private psychology practice.
-
-The idea: your calendar already knows who you saw. BunnyPsych reads those appointments, works out
-which client each calendar nickname belongs to, turns the sessions into invoices, and eventually
-places them as ready-to-send drafts in Proton Mail. Nothing is ever sent automatically — every
+The calendar already knows who you saw, BunnyPsych reads the appointments, works out
+which client each calendar nickname belongs to, turns the sessions into invoices, and
+places them as ready-to-send drafts. Nothing is ever sent automatically — every
 irreversible step needs a human click.
-
-This is a proof of concept, not a certified invoicing system.
 
 ## Current state
 
@@ -22,8 +19,6 @@ Proton Mail is still not connected; mail drafts remain the next milestone. Googl
 read-only and uses the `calendar.readonly` scope.
 
 ## Setup (new machine)
-
-**Repo:** <https://codeberg.org/kadar_akos/bunnypsych>
 
 Everything is installed and launched with one script. The only prerequisites are a POSIX shell
 (Linux/macOS; on Windows use Git Bash/WSL or the PowerShell instructions below) and either
