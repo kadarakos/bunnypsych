@@ -22,6 +22,8 @@ def _unlocked_app(tmp_path: Path, monkeypatch) -> tuple[AppTest, Vault]:
     path = tmp_path / "ui-vault.bpv"
     monkeypatch.setenv("BUNNYPSYCH_VAULT", str(path))
     vault = Vault.create(path, PASSPHRASE)
+    # Keep the Sept/Oct 2026 mock fixture inside the default date window on any run date.
+    vault.settings.calendar.lookback_days = 730
     # Patterns for the mock fixture's varied title formats (single nickname placeholder).
     for layer in vault.settings.calendar.layers:
         if layer.provider == "mock":

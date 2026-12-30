@@ -120,6 +120,22 @@ Linux/macOS/Windows into `~/.local/bin` (x86_64 and ARM), adds it to `PATH`, and
 `PATH` or point `TYPST_PATH` at the executable. If Typst isn’t available, the UI shows a clear
 error on download.
 
+## Hosted deployment (small group of therapists)
+
+The app also supports hosting for a manually provisioned circle of therapists. Docker Compose starts
+Caddy (HTTPS), Authelia (MFA), Redis, and BunnyPsych; each therapist signs in and unlocks their
+**own encrypted vault** (`data/vaults/<sha256(user)>.bpv`) with a passphrase that is never stored on
+the server. The operator only hosts ciphertext.
+
+```bash
+git clone https://codeberg.org/kadar_akos/bunnypsych.git
+cd bunnypsych
+./deploy/deploy.sh
+```
+
+See [docs/hosted-deployment.md](docs/hosted-deployment.md) for DNS, Google OAuth redirect setup,
+Authelia account creation, encrypted restic backups, and the §203 StGB / DSGVO compliance checklist.
+
 ## Quick start (workflow)
 
 The default vault starts with a mock calendar layer so the demo works without credentials.
@@ -133,9 +149,10 @@ The default vault starts with a mock calendar layer so the demo works without cr
 
 ## How it works
 
-- **One encrypted vault.** Everything lives in a single AES-256-GCM encrypted JSON file
-  (`data/vault.bpv`), rewritten atomically with an encrypted backup on every save. No database,
-  no server, no cloud.
+- **Encrypted vault.** Locally everything lives in a single AES-256-GCM encrypted JSON file
+  (`data/vault.bpv`), rewritten atomically with an encrypted backup on every save. In hosted mode
+  each authenticated user gets their own isolated vault under `data/vaults/`. No plaintext database,
+  no third-party cloud.
 - **Calendar plugins.** A provider lists calendars and fetches events. The mock provider reads the
   local fixture; the Google provider uses a read-only OAuth token stored in the vault.
 - **Layers and strict patterns.** Each layer is one sub-calendar plus one or more title templates.

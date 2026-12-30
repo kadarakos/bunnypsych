@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -51,8 +52,22 @@ def _load_config_file() -> dict:
 _CONFIG = _load_config_file()
 
 
-def vault_path() -> Path:
-    """Resolve the vault path, allowing an override for tests and demos."""
+def vault_dir() -> Path:
+    """Directory holding per-user encrypted vaults in hosted mode."""
+    override = os.environ.get("BUNNYPSYCH_VAULT_DIR")
+    return Path(override) if override else DATA_DIR / "vaults"
+
+
+def vault_path(user_id: str | None = None) -> Path:
+    """Resolve the vault path.
+
+    Local mode uses ``BUNNYPSYCH_VAULT`` or ``data/vault.bpv``. In hosted mode,
+    ``user_id`` selects a stable, hashed per-user vault file so tenants never share
+    encrypted data or OAuth state.
+    """
+    if user_id:
+        digest = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:32]
+        return vault_dir() / f"{digest}.bpv"
     override = os.environ.get("BUNNYPSYCH_VAULT")
     return Path(override) if override else DATA_DIR / "vault.bpv"
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import streamlit as st
 
-from bunnypsych import __version__
+from bunnypsych import __version__, identity
 from bunnypsych.config import vault_path
 from bunnypsych.invoicing import unbilled_appointments
 from bunnypsych.matching import unresolved_appointments
@@ -23,8 +23,6 @@ from bunnypsych.vault import Vault
 
 _CSS = """
 <style>
-    @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
-
     :root {
         --bp-bg: #151311;
         --bp-panel: #1c1916;
@@ -40,7 +38,7 @@ _CSS = """
     }
 
     html, body, [class*="css"] {
-        font-family: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+        font-family: ui-sans-serif, system-ui, sans-serif;
     }
     .block-container { padding-top: 1.8rem; max-width: 1120px; }
 
@@ -51,7 +49,7 @@ _CSS = """
     }
     section[data-testid="stSidebar"] h2 {
         margin-bottom: 0.1rem;
-        font-family: "IBM Plex Mono", ui-monospace, monospace;
+        font-family: ui-monospace, monospace;
         font-weight: 500;
         letter-spacing: 0.01em;
         color: var(--bp-text);
@@ -59,7 +57,7 @@ _CSS = """
     section[data-testid="stSidebar"] .stCaption,
     section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] {
         color: var(--bp-muted);
-        font-family: "IBM Plex Mono", ui-monospace, monospace;
+        font-family: ui-monospace, monospace;
         font-size: 0.78rem;
     }
 
@@ -72,14 +70,14 @@ _CSS = """
         padding: 0.75rem 0.95rem;
     }
     div[data-testid="stMetric"] label {
-        font-family: "IBM Plex Mono", ui-monospace, monospace !important;
+        font-family: ui-monospace, monospace !important;
         font-size: 0.72rem !important;
         letter-spacing: 0.04em;
         text-transform: uppercase;
         color: var(--bp-muted) !important;
     }
     div[data-testid="stMetric"] [data-testid="stMetricValue"] {
-        font-family: "IBM Plex Mono", ui-monospace, monospace;
+        font-family: ui-monospace, monospace;
         color: var(--bp-text);
     }
 
@@ -107,7 +105,7 @@ _CSS = """
         border-radius: 4px;
     }
     details > summary {
-        font-family: "IBM Plex Mono", ui-monospace, monospace;
+        font-family: ui-monospace, monospace;
         font-size: 0.88rem;
         color: var(--bp-text);
     }
@@ -116,7 +114,7 @@ _CSS = """
     .stButton > button {
         border-radius: 3px;
         border: 1px solid var(--bp-border);
-        font-family: "IBM Plex Mono", ui-monospace, monospace;
+        font-family: ui-monospace, monospace;
         font-size: 0.84rem;
         letter-spacing: 0.01em;
     }
@@ -134,12 +132,12 @@ _CSS = """
     /* Dividers and subtle chrome */
     hr { border-color: var(--bp-border-soft); }
     h1, h2, h3 {
-        font-family: "IBM Plex Mono", ui-monospace, monospace;
+        font-family: ui-monospace, monospace;
         font-weight: 500;
         letter-spacing: -0.01em;
     }
     code {
-        font-family: "IBM Plex Mono", ui-monospace, monospace;
+        font-family: ui-monospace, monospace;
         background: var(--bp-panel-2);
         color: var(--bp-accent);
         border: 1px solid var(--bp-border-soft);
@@ -154,7 +152,7 @@ _CSS = """
 
     /* Radio (nav/settings selector): compact tool feel */
     div[role="radiogroup"] label {
-        font-family: "IBM Plex Mono", ui-monospace, monospace;
+        font-family: ui-monospace, monospace;
         font-size: 0.86rem;
     }
 
@@ -196,7 +194,7 @@ def _sidebar(vault: Vault) -> str:
         )
         st.caption(f"Vault: `{vault.path.name}`")
         if st.button("Lock vault", width="stretch"):
-            st.session_state.pop("vault", None)
+            identity.clear_user_state()
             st.rerun()
         st.divider()
         st.caption("Next slice: PDF and Proton mail drafts.")
@@ -212,12 +210,23 @@ def main() -> None:
     )
     st.markdown(_CSS, unsafe_allow_html=True)
 
+    hosted = identity.is_hosted()
+    user = identity.current_user()
+    if hosted and user is None:
+        identity.render_unauthorized()
+        st.stop()
+
+    previous_user = st.session_state.get("vault_user")
+    if previous_user is not None and previous_user != user:
+        identity.clear_user_state()
+
     vault = st.session_state.get("vault")
     if vault is None:
-        unlocked = auth.render(vault_path())
+        unlocked = auth.render(vault_path(user), hosted=hosted, user_id=user)
         if unlocked is None:
             st.stop()
         st.session_state["vault"] = unlocked
+        st.session_state["vault_user"] = user
         vault = unlocked
 
     oauth_callback.handle(vault)

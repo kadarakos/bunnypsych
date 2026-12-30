@@ -1,0 +1,38 @@
+# Authelia login portal on auth.<DOMAIN>
+auth.{$DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+	reverse_proxy authelia:9091
+}
+
+# BunnyPsych on <DOMAIN>, protected by Authelia forward_auth.
+{$DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# Never trust a client-supplied identity header.
+	request_header -X-BunnyPsych-User
+
+	forward_auth authelia:9091 {
+		uri /api/authz/forward-auth
+		copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
+		header_up X-Forwarded-Method {method}
+		header_up X-Forwarded-Uri {uri}
+		header_up X-Forwarded-Proto {scheme}
+	}
+
+	request_header X-BunnyPsych-User "{header.Remote-User}"
+	reverse_proxy bunnypsych:8501
+}
