@@ -6,6 +6,12 @@ which client each calendar nickname belongs to, turns the sessions into invoices
 places them as ready-to-send drafts. Nothing is ever sent automatically — every
 irreversible step needs a human click.
 
+## Browser version
+
+[`web/`](web/README.md) holds a version that runs entirely in the browser: no server sees the
+passphrase or client data, and there is nothing to install. The rest of this page describes the
+Streamlit app.
+
 ## Current state
 
 The full round works against **mock** data, and Google Calendar can be connected read-only through
