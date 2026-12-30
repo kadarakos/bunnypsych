@@ -17,8 +17,9 @@ data/demo/
 outbox/
 .env
 
-# Secrets / local config (OAuth credentials, tokens)
+# Secrets / local config (OAuth credentials, tokens, hosted user hashes)
 config/
+deploy/authelia/users.yml
 
 # Bundled binaries / archives (install typst or set TYPST_PATH)
 typst-bin/

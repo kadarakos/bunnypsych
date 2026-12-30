@@ -8,6 +8,16 @@ auth.{$DOMAIN} {
 		Referrer-Policy "no-referrer"
 		-Server
 	}
+	log {
+		format json {
+			"time": "{time}"
+			"host": "{request.host}"
+			"remote_ip": "{remote_host}"
+			"method": "{request.method}"
+			"path": "{request.path}"
+			"status": {status}
+		}
+	}
 	reverse_proxy authelia:9091
 }
 
@@ -20,6 +30,18 @@ auth.{$DOMAIN} {
 		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"
 		-Server
+	}
+
+	# Log paths only: never record OAuth query parameters (?code=...&state=...).
+	log {
+		format json {
+			"time": "{time}"
+			"host": "{request.host}"
+			"remote_ip": "{remote_host}"
+			"method": "{request.method}"
+			"path": "{request.path}"
+			"status": {status}
+		}
 	}
 
 	# Never trust a client-supplied identity header.

@@ -45,6 +45,13 @@ else
   echo "Using existing $ENV_FILE"
 fi
 
+USERS_FILE="$DIR/authelia/users.yml"
+if [ ! -f "$USERS_FILE" ]; then
+  cp "$DIR/authelia/users.yml.example" "$USERS_FILE"
+  chmod 600 "$USERS_FILE"
+  echo "Created $USERS_FILE from users.yml.example (gitignored)."
+fi
+
 if [ "${1:-}" = "--restart" ]; then
   docker compose up -d --build --force-recreate
 else
