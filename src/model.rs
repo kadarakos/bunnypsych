@@ -1,95 +1,42 @@
-//! The things BunnyPsych works with. Nothing here touches the disk or the database.
+use std::{fmt, num::NonZeroU32, path::PathBuf};
 
-use std::{fmt, path::PathBuf, str::FromStr};
-
-use chrono::NaiveDate;
+use chrono::{Datelike, Days, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 
-// --- Sessions -----------------------------------------------------------------------------------
+use crate::{month::InvoiceMonth, pattern::FileNamePattern};
 
-/// The short name that stands for a client in file names: `K`, or `K2` when `K` is taken.
-///
-/// The text inside is private, so the only way to get a key is to parse one. Every `ClientKey` is therefore valid.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ClientKey(String);
-
-impl FromStr for ClientKey {
-    type Err = ParseError;
-
-    /// Accepts one capital letter from A to Z, optionally followed by digits.
-    fn from_str(text: &str) -> Result<Self, ParseError> {
-        let mut characters = text.chars();
-        let valid = characters.next().is_some_and(|first| first.is_ascii_uppercase())
-            && characters.all(|rest| rest.is_ascii_digit());
-        if valid { Ok(Self(text.to_owned())) } else { Err(ParseError::ClientKey(text.to_owned())) }
-    }
-}
-
-impl fmt::Display for ClientKey {
-    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-/// One session, known entirely from the name of its notes file.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// A session, identified by its client and number.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Session {
     pub date: NaiveDate,
-    pub client: ClientKey,
-    /// 1 for the client's first session that day, 2 for the second, and so on.
-    pub number: u8,
+    /// What stands for the client in file names, such as their initial.
+    pub client: String,
+    /// Counts all sessions with the client, from 1.
+    pub number: NonZeroU32,
+    pub file_name: String,
 }
 
-impl Session {
-    /// Reads a session from a file name such as `2026-09-14_K.md` or `2026-09-14_K_2.md`.
-    pub fn from_file_name(file_name: &str) -> Result<Self, ParseError> {
-        let invalid = || ParseError::FileName(file_name.to_owned());
-        let stem = file_name.rsplit_once('.').map_or(file_name, |(stem, _extension)| stem);
-        let parts: Vec<&str> = stem.split('_').collect();
-        let (date, client, number) = match parts.as_slice() {
-            [date, client] => (date, client, 1),
-            [date, client, number] => (date, client, number.parse().map_err(|_| invalid())?),
-            _ => return Err(invalid()),
-        };
-        let session = Self { date: date.parse().map_err(|_| invalid())?, client: client.parse()?, number };
-        // Writing the session back must give the same name. This rejects spellings like `2026-9-14_K` and `_K_0`.
-        if session.number > 0 && session.to_string() == stem { Ok(session) } else { Err(invalid()) }
-    }
-}
+/// What one session costs, in cents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Price(pub u32);
 
-/// Writes the file name without its extension.
-impl fmt::Display for Session {
+/// A sum of prices, in cents. It is wider than `Price`, so adding up an invoice can't overflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Total(pub u64);
+
+impl fmt::Display for Price {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        write!(formatter, "{}_{}", self.date, self.client)?;
-        match self.number {
-            1 => Ok(()),
-            number => write!(formatter, "_{number}"),
-        }
+        Total(self.0.into()).fmt(formatter)
     }
 }
 
-/// Why a piece of text could not be understood.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ParseError {
-    #[error("`{0}` is not a client key: use one capital letter A-Z, then digits if needed, like K or K2")]
-    ClientKey(String),
-    #[error("`{0}` is not a session file name: use date_client, like 2026-09-14_K.md or 2026-09-14_K_2.md")]
-    FileName(String),
-}
-
-// --- People and settings ------------------------------------------------------------------------
-
-/// An amount in cents. Whole numbers keep the sums exact.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Money(pub u32);
-
-impl fmt::Display for Money {
+impl fmt::Display for Total {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         write!(formatter, "{}.{:02}", self.0 / 100, self.0 % 100)
     }
 }
 
-/// The details an invoice shows for either side.
+/// The seller or buyer on an invoice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Party {
     pub name: String,
@@ -98,47 +45,68 @@ pub struct Party {
     pub tax_id: Option<String>,
 }
 
-/// What a client key looks up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Client {
-    pub key: ClientKey,
     pub party: Party,
-    /// The price of one session.
-    pub rate: Money,
+    pub session_price: Price,
 }
 
-/// The practice that sends the invoices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Practice {
     pub party: Party,
     pub iban: String,
-    /// Three-letter code, such as EUR.
+    /// ISO 4217 code, such as EUR.
     pub currency: String,
-    /// What each invoice line says, such as "Psychotherapy session".
-    pub service: String,
+    pub service_description: String,
     /// Why the invoice has no VAT.
     pub tax_note: String,
 }
 
-/// Everything the user sets up once.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     pub practice: Practice,
     pub notes_folder: PathBuf,
-    /// Where the PDFs and email drafts go.
-    pub output_folder: PathBuf,
-    /// Days from the issue date until payment is due.
-    pub payment_days: u16,
+    pub file_name_pattern: FileNamePattern,
+    pub invoices_folder: PathBuf,
+    pub payment_terms: PaymentTerms,
 }
 
-// --- Invoices -----------------------------------------------------------------------------------
+/// When an invoice is due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PaymentTerms {
+    DaysAfterIssue(u16),
+    /// Counts from the end of the calendar month of the issue date.
+    DaysAfterMonthEnd(u16),
+}
 
-/// One invoice. It keeps its own copy of names and prices, so later changes to a client don't affect it.
+impl PaymentTerms {
+    /// Returns `None` if the date is past the supported calendar.
+    pub fn calculate_due_date(self, issued_on: NaiveDate) -> Option<NaiveDate> {
+        let (start, days) = match self {
+            Self::DaysAfterIssue(days) => (issued_on, days),
+            Self::DaysAfterMonthEnd(days) => (find_month_end(issued_on)?, days),
+        };
+        start.checked_add_days(Days::new(days.into()))
+    }
+}
+
+impl Default for PaymentTerms {
+    fn default() -> Self {
+        Self::DaysAfterIssue(14)
+    }
+}
+
+fn find_month_end(date: NaiveDate) -> Option<NaiveDate> {
+    date.with_day(1)?.checked_add_months(Months::new(1))?.pred_opt()
+}
+
+/// Copies names and prices, so that later changes to a client leave issued invoices intact.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invoice {
-    /// Year and position within it, such as `2026-0001`.
-    pub number: String,
-    pub client: ClientKey,
+    /// Counts all invoices of the practice and never restarts.
+    pub number: u64,
+    pub month: InvoiceMonth,
+    pub client: String,
     pub seller: Practice,
     pub buyer: Party,
     pub issued_on: NaiveDate,
@@ -149,20 +117,27 @@ pub struct Invoice {
 }
 
 impl Invoice {
-    /// Adds up the lines.
-    pub fn total(&self) -> Money {
-        Money(self.lines.iter().map(|line| line.price.0).sum())
+    /// Names the folder for the invoice's files, such as `09-26-K-42`.
+    pub fn format_folder_name(&self) -> String {
+        format!("{}-{}-{}", self.month, self.client, self.number)
+    }
+
+    pub fn calculate_total(&self) -> Total {
+        sum_prices(self.lines.iter().map(|line| line.price))
     }
 }
 
-/// One billed session.
+fn sum_prices(prices: impl Iterator<Item = Price>) -> Total {
+    Total(prices.map(|price| u64::from(price.0)).sum())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvoiceLine {
     pub session: Session,
-    pub price: Money,
+    pub price: Price,
 }
 
-/// Where an invoice is in its life. Voiding one frees its sessions to be billed again.
+/// Voiding an invoice frees its sessions to be billed again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvoiceStatus {
     Created,
@@ -170,8 +145,8 @@ pub enum InvoiceStatus {
     Void { on: NaiveDate },
 }
 
-/// The draft that goes with an invoice. The recipient is the invoice's buyer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Addressed to the invoice's buyer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Email {
     pub subject: String,
     pub body: String,
@@ -182,44 +157,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_sessions_from_file_names() {
-        for (file_name, client, number) in
-            [("2026-09-14_K.md", "K", 1), ("2026-09-14_K2.txt", "K2", 1), ("2026-09-14_K_2.md", "K", 2)]
-        {
-            let session = Session::from_file_name(file_name).unwrap();
-            assert_eq!(session.date, NaiveDate::from_ymd_opt(2026, 9, 14).unwrap());
-            assert_eq!((session.client.to_string().as_str(), session.number), (client, number));
-        }
+    fn writes_amounts_with_two_decimals() {
+        assert_eq!([Price(7250), Price(5), Price(0)].map(|price| price.to_string()), ["72.50", "0.05", "0.00"]);
     }
 
     #[test]
-    fn rejects_other_file_names() {
-        for file_name in [
-            "",
-            "shopping.md",
-            "2026-09-14.md",
-            "2026-02-30_K.md",
-            "2026-9-14_K.md",
-            "2026-09-14_k.md",
-            "2026-09-14_Kata.md",
-            "2026-09-14_K_0.md",
-            "2026-09-14_K_1.md",
-            "2026-09-14_K_02.md",
-            "2026-09-14_K_2_3.md",
-            "2026-09-14_K copy.md",
-        ] {
-            assert!(Session::from_file_name(file_name).is_err(), "accepted {file_name:?}");
-        }
+    fn calculates_due_dates() {
+        let [issued_on, two_weeks_later, week_after_month_end] =
+            [(9, 28), (10, 12), (10, 7)].map(|(month, day)| NaiveDate::from_ymd_opt(2026, month, day).unwrap());
+        assert_eq!(PaymentTerms::default().calculate_due_date(issued_on), Some(two_weeks_later));
+        assert_eq!(PaymentTerms::DaysAfterMonthEnd(7).calculate_due_date(issued_on), Some(week_after_month_end));
     }
 
     #[test]
-    fn sorts_sessions_by_date_first() {
-        let [early, late] = ["2026-09-14_Z.md", "2026-10-01_A.md"].map(|name| Session::from_file_name(name).unwrap());
-        assert!(early < late);
-    }
-
-    #[test]
-    fn writes_money_with_two_decimals() {
-        assert_eq!([Money(7250), Money(5), Money(0)].map(|money| money.to_string()), ["72.50", "0.05", "0.00"]);
+    fn adds_up_the_highest_prices_exactly() {
+        assert_eq!(sum_prices([Price(u32::MAX); 3].into_iter()), Total(12_884_901_885));
+        assert_eq!(sum_prices([].into_iter()), Total(0));
     }
 }

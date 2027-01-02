@@ -1,36 +1,37 @@
--- Dates are text like 2026-09-14, so comparing them as text also compares them as dates.
--- Prices are whole cents.
+-- Dates are ISO 8601 text, which sorts chronologically. Prices are in cents.
 
--- One row with everything the user sets up once, as JSON.
 CREATE TABLE settings (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
     content TEXT NOT NULL CHECK (json_valid(content))
 ) STRICT;
 
 CREATE TABLE client (
-    key     TEXT PRIMARY KEY,
-    name    TEXT NOT NULL,
-    address TEXT NOT NULL,
-    email   TEXT NOT NULL,
-    tax_id  TEXT,
-    rate    INTEGER NOT NULL CHECK (rate >= 0)
+    key           TEXT PRIMARY KEY,
+    name          TEXT NOT NULL,
+    address       TEXT NOT NULL,
+    email         TEXT NOT NULL,
+    tax_id        TEXT,
+    session_price INTEGER NOT NULL CHECK (session_price BETWEEN 0 AND 4294967295)
 ) STRICT;
 
--- A copy of what the notes folder holds, rebuilt on every scan.
--- The client may be missing from the client table: the app then asks for their details.
+-- Rebuilt from the notes folder on every scan.
+-- It allows unknown clients and repeated numbers, so that the app can show them.
 CREATE TABLE session (
-    date   TEXT NOT NULL,
-    client TEXT NOT NULL,
-    number INTEGER NOT NULL CHECK (number > 0),
-    PRIMARY KEY (date, client, number)
-) STRICT, WITHOUT ROWID;
+    file_name TEXT PRIMARY KEY,
+    client    TEXT NOT NULL,
+    number    INTEGER NOT NULL CHECK (number > 0),
+    date      TEXT NOT NULL
+) STRICT;
 
-CREATE INDEX session_by_client ON session (client, date);
+CREATE INDEX session_by_date ON session (date);
+CREATE INDEX session_by_client ON session (client, number);
 
 CREATE TABLE invoice (
-    number        TEXT PRIMARY KEY,
+    number        INTEGER PRIMARY KEY CHECK (number > 0),
+    -- The first of the month, such as 2026-09-01.
+    month         TEXT NOT NULL CHECK (month LIKE '%-01'),
     client        TEXT NOT NULL REFERENCES client (key),
-    -- The practice and the client's details as they were on the issue date, as JSON.
+    -- JSON copies from the issue date.
     seller        TEXT NOT NULL CHECK (json_valid(seller)),
     buyer         TEXT NOT NULL CHECK (json_valid(buyer)),
     issued_on     TEXT NOT NULL,
@@ -39,24 +40,26 @@ CREATE TABLE invoice (
     status_on     TEXT,
     email_subject TEXT NOT NULL,
     email_body    TEXT NOT NULL,
-    CHECK ((status = 'created') = (status_on IS NULL))
+    CHECK ((status = 'created') = (status_on IS NULL)),
+    UNIQUE (number, client)
 ) STRICT;
 
-CREATE INDEX invoice_by_date ON invoice (issued_on);
+CREATE INDEX invoice_by_month ON invoice (month);
 
--- The session columns don't reference the session table, so an invoice survives its notes file being deleted.
+-- No foreign key to session: an invoice outlives its notes files.
 CREATE TABLE invoice_line (
-    invoice TEXT NOT NULL REFERENCES invoice (number),
-    date    TEXT NOT NULL,
-    client  TEXT NOT NULL,
-    number  INTEGER NOT NULL,
-    price   INTEGER NOT NULL CHECK (price >= 0),
-    active  INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
-    PRIMARY KEY (invoice, date, client, number)
+    invoice   INTEGER NOT NULL,
+    client    TEXT NOT NULL,
+    session   INTEGER NOT NULL CHECK (session > 0),
+    date      TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    price     INTEGER NOT NULL CHECK (price BETWEEN 0 AND 4294967295),
+    active    INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    PRIMARY KEY (invoice, session),
+    FOREIGN KEY (invoice, client) REFERENCES invoice (number, client)
 ) STRICT, WITHOUT ROWID;
 
--- No session can be on two invoices, unless the earlier one is void.
-CREATE UNIQUE INDEX billed_once ON invoice_line (date, client, number) WHERE active = 1;
+CREATE UNIQUE INDEX billed_once ON invoice_line (client, session) WHERE active = 1;
 
 CREATE TRIGGER void_frees_sessions AFTER UPDATE OF status ON invoice WHEN new.status = 'void'
 BEGIN
@@ -68,14 +71,14 @@ BEGIN
     SELECT raise(ABORT, 'a void invoice cannot be changed');
 END;
 
--- Full-text search over invoices and their emails. It ignores accents: "kovacs" finds "Kovács".
+-- Each rowid is an invoice number. Ignores accents, so "kovacs" finds "Kovács".
 CREATE VIRTUAL TABLE invoice_search USING fts5 (
-    number, buyer, email_subject, email_body,
+    buyer, email_subject, email_body,
     tokenize = "unicode61 remove_diacritics 2"
 );
 
 CREATE TRIGGER index_invoice AFTER INSERT ON invoice
 BEGIN
-    INSERT INTO invoice_search
+    INSERT INTO invoice_search (rowid, buyer, email_subject, email_body)
     VALUES (new.number, new.buyer ->> 'name', new.email_subject, new.email_body);
 END;
