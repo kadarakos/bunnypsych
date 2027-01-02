@@ -6,3 +6,6 @@ pub mod model;
 pub mod month;
 pub mod numbering;
 pub mod pattern;
+pub mod scan;
+pub mod storage;
+pub mod text;

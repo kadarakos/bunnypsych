@@ -1,9 +1,9 @@
 use std::{fmt, num::NonZeroU32, path::PathBuf};
 
-use chrono::{Datelike, Days, Months, NaiveDate};
+use chrono::{Days, NaiveDate};
 use serde::{Deserialize, Serialize};
 
-use crate::{month::InvoiceMonth, pattern::FileNamePattern};
+use crate::{month::InvoiceMonth, pattern::FileNamePattern, text::Text};
 
 /// A session, identified by its client and number.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -39,27 +39,30 @@ impl fmt::Display for Total {
 /// The seller or buyer on an invoice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Party {
-    pub name: String,
-    pub address: String,
-    pub email: String,
-    pub tax_id: Option<String>,
+    pub name: Text,
+    pub address: Text,
+    pub email: Text,
 }
 
+/// A completed intake, with everything the client's invoices need.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Client {
     pub party: Party,
     pub session_price: Price,
+    /// What the client pays for, such as "Psychotherapy session".
+    pub service: Text,
+    pub payment_terms: PaymentTerms,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Practice {
     pub party: Party,
-    pub iban: String,
+    pub tax_id: Text,
+    pub iban: Option<Text>,
     /// ISO 4217 code, such as EUR.
-    pub currency: String,
-    pub service_description: String,
+    pub currency: Text,
     /// Why the invoice has no VAT.
-    pub tax_note: String,
+    pub tax_note: Text,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,23 +71,22 @@ pub struct Settings {
     pub notes_folder: PathBuf,
     pub file_name_pattern: FileNamePattern,
     pub invoices_folder: PathBuf,
-    pub payment_terms: PaymentTerms,
 }
 
 /// When an invoice is due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PaymentTerms {
     DaysAfterIssue(u16),
-    /// Counts from the end of the calendar month of the issue date.
+    /// Counts from the end of the invoice's calendar month, whenever the invoice is issued.
     DaysAfterMonthEnd(u16),
 }
 
 impl PaymentTerms {
     /// Returns `None` if the date is past the supported calendar.
-    pub fn calculate_due_date(self, issued_on: NaiveDate) -> Option<NaiveDate> {
+    pub fn calculate_due_date(self, month: InvoiceMonth, issued_on: NaiveDate) -> Option<NaiveDate> {
         let (start, days) = match self {
             Self::DaysAfterIssue(days) => (issued_on, days),
-            Self::DaysAfterMonthEnd(days) => (find_month_end(issued_on)?, days),
+            Self::DaysAfterMonthEnd(days) => (month.find_end_of_calendar_month()?, days),
         };
         start.checked_add_days(Days::new(days.into()))
     }
@@ -92,12 +94,8 @@ impl PaymentTerms {
 
 impl Default for PaymentTerms {
     fn default() -> Self {
-        Self::DaysAfterIssue(14)
+        Self::DaysAfterMonthEnd(7)
     }
-}
-
-fn find_month_end(date: NaiveDate) -> Option<NaiveDate> {
-    date.with_day(1)?.checked_add_months(Months::new(1))?.pred_opt()
 }
 
 /// Copies names and prices, so that later changes to a client leave issued invoices intact.
@@ -109,6 +107,7 @@ pub struct Invoice {
     pub client: String,
     pub seller: Practice,
     pub buyer: Party,
+    pub service: Text,
     pub issued_on: NaiveDate,
     pub due_on: NaiveDate,
     pub lines: Vec<InvoiceLine>,
@@ -163,10 +162,13 @@ mod tests {
 
     #[test]
     fn calculates_due_dates() {
-        let [issued_on, two_weeks_later, week_after_month_end] =
-            [(9, 28), (10, 12), (10, 7)].map(|(month, day)| NaiveDate::from_ymd_opt(2026, month, day).unwrap());
-        assert_eq!(PaymentTerms::default().calculate_due_date(issued_on), Some(two_weeks_later));
-        assert_eq!(PaymentTerms::DaysAfterMonthEnd(7).calculate_due_date(issued_on), Some(week_after_month_end));
+        let build_date = |month, day| NaiveDate::from_ymd_opt(2026, month, day).unwrap();
+        let september = InvoiceMonth::find(build_date(9, 14)).unwrap();
+        for issued_on in [build_date(9, 28), build_date(10, 1)] {
+            assert_eq!(PaymentTerms::default().calculate_due_date(september, issued_on), Some(build_date(10, 7)));
+        }
+        let two_weeks = PaymentTerms::DaysAfterIssue(14).calculate_due_date(september, build_date(9, 28));
+        assert_eq!(two_weeks, Some(build_date(10, 12)));
     }
 
     #[test]

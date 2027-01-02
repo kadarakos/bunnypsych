@@ -5,17 +5,19 @@ CREATE TABLE settings (
     content TEXT NOT NULL CHECK (json_valid(content))
 ) STRICT;
 
+-- Only clients with a completed intake.
 CREATE TABLE client (
     key           TEXT PRIMARY KEY,
-    name          TEXT NOT NULL,
-    address       TEXT NOT NULL,
-    email         TEXT NOT NULL,
-    tax_id        TEXT,
-    session_price INTEGER NOT NULL CHECK (session_price BETWEEN 0 AND 4294967295)
+    name          TEXT NOT NULL CHECK (trim(name) <> ''),
+    address       TEXT NOT NULL CHECK (trim(address) <> ''),
+    email         TEXT NOT NULL CHECK (trim(email) <> ''),
+    session_price INTEGER NOT NULL CHECK (session_price BETWEEN 0 AND 4294967295),
+    service       TEXT NOT NULL CHECK (trim(service) <> ''),
+    payment_terms TEXT NOT NULL CHECK (json_valid(payment_terms))
 ) STRICT;
 
 -- Rebuilt from the notes folder on every scan.
--- It allows unknown clients and repeated numbers, so that the app can show them.
+-- It allows clients without an intake and repeated numbers, so that the app can show them.
 CREATE TABLE session (
     file_name TEXT PRIMARY KEY,
     client    TEXT NOT NULL,
@@ -34,6 +36,7 @@ CREATE TABLE invoice (
     -- JSON copies from the issue date.
     seller        TEXT NOT NULL CHECK (json_valid(seller)),
     buyer         TEXT NOT NULL CHECK (json_valid(buyer)),
+    service       TEXT NOT NULL,
     issued_on     TEXT NOT NULL,
     due_on        TEXT NOT NULL CHECK (due_on >= issued_on),
     status        TEXT NOT NULL DEFAULT 'created' CHECK (status IN ('created', 'sent', 'void')),

@@ -22,6 +22,11 @@ pub fn open(path: &Path) -> Result<Connection, OpenError> {
     set_up(Connection::open(path)?)
 }
 
+#[cfg(test)]
+pub fn open_in_memory() -> Connection {
+    set_up(Connection::open_in_memory().unwrap()).unwrap()
+}
+
 fn set_up(mut connection: Connection) -> Result<Connection, OpenError> {
     connection.pragma_update(None, "foreign_keys", true)?;
     let transaction = connection.transaction()?;
@@ -42,8 +47,8 @@ mod tests {
     use super::*;
 
     const INVOICE: &str = "INSERT INTO invoice
-        (number, month, client, seller, buyer, issued_on, due_on, email_subject, email_body)
-        VALUES (?1, '2026-09-01', 'K', '{}', '{\"name\": \"Kovács Anna\"}', '2026-10-01', '2026-10-15',
+        (number, month, client, seller, buyer, service, issued_on, due_on, email_subject, email_body)
+        VALUES (?1, '2026-09-01', 'K', '{}', '{\"name\": \"Kovács Anna\"}', 'Session', '2026-10-01', '2026-10-15',
             'Invoice ' || ?1, 'Please find attached')";
     /// Bills K's session 5 from a file with any name.
     const LINE: &str = "INSERT INTO invoice_line (invoice, client, session, date, file_name, price)
@@ -51,10 +56,13 @@ mod tests {
     const VOID: &str = "UPDATE invoice SET status = 'void', status_on = '2026-10-02' WHERE number = ?1";
 
     fn build_example() -> Connection {
-        let connection = set_up(Connection::open_in_memory().unwrap()).unwrap();
+        let connection = open_in_memory();
         for key in ["K", "L"] {
             connection
-                .execute("INSERT INTO client VALUES (?1, 'Name', 'Budapest', 'k@example.com', NULL, 6000)", [key])
+                .execute(
+                    "INSERT INTO client VALUES (?1, 'Name', 'Budapest', 'k@example.com', 6000, 'Session', '{}')",
+                    [key],
+                )
                 .unwrap();
         }
         for number in [1, 2] {
@@ -76,6 +84,14 @@ mod tests {
     fn keeps_another_clients_sessions_off_an_invoice() {
         let connection = build_example();
         assert!(connection.execute(&LINE.replace("'K'", "'L'"), [2]).is_err());
+    }
+
+    #[test]
+    fn rejects_clients_with_blank_details() {
+        let connection = build_example();
+        for column in ["name", "address", "email", "service"] {
+            assert!(connection.execute(&format!("UPDATE client SET {column} = ' '"), []).is_err(), "{column}");
+        }
     }
 
     #[test]

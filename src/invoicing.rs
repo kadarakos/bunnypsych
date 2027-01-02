@@ -3,69 +3,78 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::NaiveDate;
 
 use crate::{
-    model::{Client, Email, Invoice, InvoiceLine, InvoiceStatus, Session, Settings},
+    model::{Client, Email, Invoice, InvoiceLine, InvoiceStatus, Practice, Session},
     month::InvoiceMonth,
     numbering::find_duplicates,
 };
 
-/// Bills every session, with one invoice per client and invoice month.
+/// Bills the sessions of every client who completed their intake, with one invoice per client and invoice month.
 ///
 /// # Arguments
 ///
 /// * `sessions` - sessions that aren't on an active invoice yet
-/// * `clients` - client details by the key used in file names
+/// * `clients` - completed intakes by the key used in file names
 /// * `first_number` - the next free invoice number
+/// * `late_due_on` - the due date for invoices whose own due date is before `issued_on`
 ///
 /// # Errors
 ///
-/// Creates no invoices at all if any session has an unknown client or shares its number with another.
+/// Creates no invoices at all if two sessions to bill share their number, a due date has passed and there is no later
+/// one to use, or a date is past the supported calendar.
 pub fn create_invoices(
     sessions: &BTreeSet<Session>,
     clients: &BTreeMap<String, Client>,
-    settings: &Settings,
+    practice: &Practice,
     issued_on: NaiveDate,
     first_number: u32,
-) -> Result<Vec<Invoice>, InvoicingError> {
-    let due_on = settings.payment_terms.calculate_due_date(issued_on).ok_or(InvoicingError::DateOutOfRange)?;
-    let duplicates = find_duplicates(sessions);
+    late_due_on: Option<NaiveDate>,
+) -> Result<Billing, InvoicingError> {
+    let (billable, without_intake): (BTreeSet<Session>, BTreeSet<Session>) =
+        sessions.iter().cloned().partition(|session| clients.contains_key(&session.client));
+    let duplicates = find_duplicates(&billable);
     if !duplicates.is_empty() {
         return Err(InvoicingError::DuplicateSessions(duplicates));
     }
 
-    let mut groups: BTreeMap<(InvoiceMonth, &str), (&Client, Vec<InvoiceLine>)> = BTreeMap::new();
-    let mut unknown = BTreeSet::new();
-    for session in sessions {
+    let mut groups: BTreeMap<(InvoiceMonth, String), Vec<Session>> = BTreeMap::new();
+    for session in billable {
         let month = InvoiceMonth::find(session.date).ok_or(InvoicingError::DateOutOfRange)?;
-        match clients.get(&session.client) {
-            Some(client) => {
-                let line = InvoiceLine { session: session.clone(), price: client.session_price };
-                groups.entry((month, &session.client)).or_insert((client, Vec::new())).1.push(line);
-            }
-            None => _ = unknown.insert(session.clone()),
-        }
-    }
-    if !unknown.is_empty() {
-        return Err(InvoicingError::UnknownClients(unknown));
+        groups.entry((month, session.client.clone())).or_default().push(session);
     }
 
-    let invoices =
-        groups.into_iter().zip(u64::from(first_number)..).map(|(((month, key), (client, lines)), number)| {
-            let mut invoice = Invoice {
-                number,
-                month,
-                client: key.to_owned(),
-                seller: settings.practice.clone(),
-                buyer: client.party.clone(),
-                issued_on,
-                due_on,
-                lines,
-                status: InvoiceStatus::Created,
-                email: Email::default(),
-            };
-            invoice.email = write_email(&invoice);
-            invoice
-        });
-    Ok(invoices.collect())
+    let create_invoice = |(((month, key), sessions), number): (((InvoiceMonth, String), Vec<Session>), u64)| {
+        let Client { party, session_price, service, payment_terms } = &clients[&key];
+        let due_on = payment_terms.calculate_due_date(month, issued_on).ok_or(InvoicingError::DateOutOfRange)?;
+        let mut invoice = Invoice {
+            number,
+            month,
+            client: key,
+            seller: practice.clone(),
+            buyer: party.clone(),
+            service: service.clone(),
+            issued_on,
+            due_on: [Some(due_on), late_due_on]
+                .into_iter()
+                .flatten()
+                .find(|due_on| *due_on >= issued_on)
+                .ok_or(InvoicingError::DueDatePassed(due_on))?,
+            lines: sessions.into_iter().map(|session| InvoiceLine { session, price: *session_price }).collect(),
+            status: InvoiceStatus::Created,
+            email: Email::default(),
+        };
+        invoice.email = write_email(&invoice);
+        Ok(invoice)
+    };
+    let invoices = groups.into_iter().zip(u64::from(first_number)..).map(create_invoice).collect::<Result<_, _>>()?;
+    Ok(Billing { invoices, without_intake })
+}
+
+/// What came of billing a set of sessions. Each session is in exactly one of the two.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Billing {
+    pub invoices: Vec<Invoice>,
+    /// Sessions of clients who haven't completed their intake.
+    pub without_intake: BTreeSet<Session>,
 }
 
 fn write_email(invoice: &Invoice) -> Email {
@@ -86,10 +95,10 @@ fn write_email(invoice: &Invoice) -> Email {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvoicingError {
-    #[error("some sessions belong to clients that aren't set up yet")]
-    UnknownClients(BTreeSet<Session>),
     #[error("some files have the same client and session number")]
     DuplicateSessions(BTreeSet<Session>),
+    #[error("the due date {0} has already passed")]
+    DueDatePassed(NaiveDate),
     #[error("a session date or the due date is past the supported calendar")]
     DateOutOfRange,
 }
@@ -101,26 +110,33 @@ mod tests {
     use super::*;
     use crate::{
         model::{Party, PaymentTerms, Practice, Price, Total},
-        pattern::DEFAULT_PATTERN,
+        text::Text,
     };
 
-    fn build_party(name: &str) -> Party {
-        Party { name: name.to_owned(), address: String::new(), email: String::new(), tax_id: None }
+    fn build_text(text: &str) -> Text {
+        text.to_owned().try_into().unwrap()
     }
 
-    fn build_settings() -> Settings {
-        Settings {
-            practice: Practice {
-                party: build_party("Bunny Practice"),
-                iban: String::new(),
-                currency: "EUR".to_owned(),
-                service_description: "Psychotherapy session".to_owned(),
-                tax_note: String::new(),
-            },
-            notes_folder: "notes".into(),
-            file_name_pattern: DEFAULT_PATTERN.to_owned().try_into().unwrap(),
-            invoices_folder: "invoices".into(),
-            payment_terms: PaymentTerms::default(),
+    fn build_party(name: &str) -> Party {
+        Party { name: build_text(name), address: build_text("Budapest"), email: build_text("someone@example.com") }
+    }
+
+    fn build_practice() -> Practice {
+        Practice {
+            party: build_party("Bunny Practice"),
+            tax_id: build_text("123"),
+            iban: None,
+            currency: build_text("EUR"),
+            tax_note: build_text("Tax exempt."),
+        }
+    }
+
+    fn build_client(name: &str, price: u32, payment_terms: PaymentTerms) -> Client {
+        Client {
+            party: build_party(name),
+            session_price: Price(price),
+            service: build_text(&format!("Therapy for {name}")),
+            payment_terms,
         }
     }
 
@@ -142,16 +158,15 @@ mod tests {
         })
     }
 
-    /// Clients A, B and C at any price.
+    /// Clients A, B and C with any price and payment terms.
     fn generate_clients() -> impl Strategy<Value = BTreeMap<String, Client>> {
-        any::<[u32; 3]>().prop_map(|prices| {
-            let build = |(key, price)| {
-                (
-                    String::from(key),
-                    Client { party: build_party(&format!("Client {key}")), session_price: Price(price) },
-                )
+        any::<[(u32, u16, bool); 3]>().prop_map(|details| {
+            let build = |(key, (price, days, after_month_end))| {
+                let terms =
+                    if after_month_end { PaymentTerms::DaysAfterMonthEnd } else { PaymentTerms::DaysAfterIssue };
+                (String::from(key), build_client(&format!("Client {key}"), price, terms(days)))
             };
-            "ABC".chars().zip(prices).map(build).collect()
+            "ABC".chars().zip(details).map(build).collect()
         })
     }
 
@@ -159,21 +174,29 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(2000))]
 
         #[test]
-        fn bills_every_session_exactly_once(sessions in generate_sessions("ABC"), clients in generate_clients()) {
-            let invoices = create_invoices(&sessions, &clients, &build_settings(), build_date(365), 1).unwrap();
-            let billed: Vec<&Session> = invoices.iter().flat_map(|i| &i.lines).map(|line| &line.session).collect();
-            prop_assert_eq!(billed.len(), sessions.len());
-            prop_assert_eq!(billed.into_iter().cloned().collect::<BTreeSet<_>>(), sessions);
+        fn puts_every_session_in_exactly_one_place(
+            sessions in generate_sessions("ABCXY"), clients in generate_clients(),
+        ) {
+            let day = build_date(365);
+            let billing = create_invoices(&sessions, &clients, &build_practice(), day, 1, Some(day)).unwrap();
+            let waiting = sessions.iter().filter(|session| "XY".contains(&session.client)).cloned().collect();
+            prop_assert_eq!(&billing.without_intake, &waiting);
+            let billed: Vec<&Session> = billing.invoices.iter().flat_map(|i| &i.lines).map(|l| &l.session).collect();
+            prop_assert_eq!(billed.len() + waiting.len(), sessions.len());
+            prop_assert_eq!(billed.into_iter().cloned().chain(waiting).collect::<BTreeSet<_>>(), sessions);
         }
 
         #[test]
-        fn bills_the_right_client_at_their_price(
-            sessions in generate_sessions("ABC"), clients in generate_clients(),
-        ) {
-            let invoices = create_invoices(&sessions, &clients, &build_settings(), build_date(365), 1).unwrap();
+        fn follows_each_clients_intake(sessions in generate_sessions("ABC"), clients in generate_clients()) {
+            let (issued_on, late_due_on) = (build_date(365), build_date(370));
+            let billing =
+                create_invoices(&sessions, &clients, &build_practice(), issued_on, 1, Some(late_due_on)).unwrap();
+            let invoices = billing.invoices;
             for invoice in &invoices {
                 let client = &clients[&invoice.client];
-                prop_assert_eq!(&invoice.buyer, &client.party);
+                prop_assert_eq!((&invoice.buyer, &invoice.service), (&client.party, &client.service));
+                let due_on = client.payment_terms.calculate_due_date(invoice.month, issued_on).unwrap();
+                prop_assert_eq!(invoice.due_on, if due_on < issued_on { late_due_on } else { due_on });
                 prop_assert!(invoice.lines.iter().all(|line| line.session.client == invoice.client));
                 let total = invoice.lines.len() as u64 * u64::from(client.session_price.0);
                 prop_assert_eq!(invoice.calculate_total(), Total(total));
@@ -182,9 +205,10 @@ mod tests {
 
         #[test]
         fn makes_one_invoice_per_client_and_month_with_consecutive_numbers(
-            sessions in generate_sessions("ABC"), clients in generate_clients(), first in any::<u32>(),
+            sessions in generate_sessions("ABCXY"), clients in generate_clients(), first in any::<u32>(),
         ) {
-            let invoices = create_invoices(&sessions, &clients, &build_settings(), build_date(0), first).unwrap();
+            let billing = create_invoices(&sessions, &clients, &build_practice(), build_date(0), first, None).unwrap();
+            let invoices = billing.invoices;
             for invoice in &invoices {
                 let days = invoice.month.find_days().unwrap();
                 prop_assert!(invoice.lines.iter().all(|line| days.contains(&line.session.date)));
@@ -194,53 +218,63 @@ mod tests {
             let numbers: Vec<u64> = invoices.iter().map(|invoice| invoice.number).collect();
             prop_assert_eq!(numbers, (u64::from(first)..).take(invoices.len()).collect::<Vec<_>>());
         }
-
-        #[test]
-        fn names_exactly_the_sessions_of_unknown_clients(
-            sessions in generate_sessions("ABCXY"), clients in generate_clients(),
-        ) {
-            let unknown: BTreeSet<Session> =
-                sessions.iter().filter(|session| "XY".contains(&session.client)).cloned().collect();
-            let result = create_invoices(&sessions, &clients, &build_settings(), build_date(365), 1);
-            if unknown.is_empty() {
-                prop_assert!(result.is_ok());
-            } else {
-                prop_assert_eq!(result.unwrap_err(), InvoicingError::UnknownClients(unknown));
-            }
-        }
     }
 
     fn build_clients() -> BTreeMap<String, Client> {
-        BTreeMap::from([("K".to_owned(), Client { party: build_party("Kovács Anna"), session_price: Price(6000) })])
+        BTreeMap::from([("K".to_owned(), build_client("Kovács Anna", 6000, PaymentTerms::default()))])
     }
 
     #[test]
     fn names_the_folder_and_writes_the_email() {
         let sessions = BTreeSet::from([build_session(NaiveDate::from_ymd_opt(2026, 8, 31).unwrap(), "K", 5)]);
         let issued_on = NaiveDate::from_ymd_opt(2026, 9, 28).unwrap();
-        let invoices = create_invoices(&sessions, &build_clients(), &build_settings(), issued_on, 42).unwrap();
+        let invoices =
+            create_invoices(&sessions, &build_clients(), &build_practice(), issued_on, 42, None).unwrap().invoices;
         assert_eq!(invoices[0].format_folder_name(), "09-26-K-42");
         assert_eq!(invoices[0].email.subject, "Invoice 42 – Bunny Practice");
         assert_eq!(
             invoices[0].email.body,
             "Dear Kovács Anna,\n\nPlease find attached invoice 42 for September 2026.\n\nAmount due: 60.00 EUR\n\
-             Due date: 2026-10-12\n\nKind regards,\nBunny Practice"
+             Due date: 2026-10-07\n\nKind regards,\nBunny Practice"
         );
     }
 
     #[test]
     fn refuses_sessions_with_the_same_number() {
         let sessions = [3, 4].map(|day| build_session(build_date(day), "K", 5)).into();
-        let result = create_invoices(&sessions, &build_clients(), &build_settings(), build_date(31), 1);
+        let result = create_invoices(&sessions, &build_clients(), &build_practice(), build_date(31), 1, None);
         assert_eq!(result.unwrap_err(), InvoicingError::DuplicateSessions(sessions));
     }
 
     #[test]
+    fn refuses_a_due_date_in_the_past() {
+        let build_date = |month, day| NaiveDate::from_ymd_opt(2026, month, day).unwrap();
+        let sessions = BTreeSet::from([build_session(build_date(9, 14), "K", 5)]);
+        let create = |issued_on, late_due_on| {
+            create_invoices(&sessions, &build_clients(), &build_practice(), issued_on, 1, late_due_on)
+                .map(|billing| billing.invoices[0].due_on)
+        };
+        let (due_on, late) = (build_date(10, 7), build_date(10, 8));
+        assert_eq!(create(due_on, None), Ok(due_on));
+        assert_eq!(create(late, None), Err(InvoicingError::DueDatePassed(due_on)));
+        assert_eq!(create(late, Some(due_on)), Err(InvoicingError::DueDatePassed(due_on)));
+        assert_eq!(create(late, Some(build_date(10, 20))), Ok(build_date(10, 20)));
+    }
+
+    #[test]
+    fn ignores_repeated_numbers_of_clients_without_intake() {
+        let sessions = [3, 4].map(|day| build_session(build_date(day), "X", 5)).into();
+        let billing = create_invoices(&sessions, &build_clients(), &build_practice(), build_date(31), 1, None);
+        assert_eq!(billing, Ok(Billing { invoices: vec![], without_intake: sessions }));
+    }
+
+    #[test]
     fn refuses_dates_past_the_calendar() {
-        let late = BTreeSet::from([build_session(NaiveDate::MAX, "K", 5)]);
-        for (sessions, issued_on) in [(BTreeSet::new(), NaiveDate::MAX), (late, build_date(0))] {
-            let result = create_invoices(&sessions, &build_clients(), &build_settings(), issued_on, 1);
-            assert_eq!(result.unwrap_err(), InvoicingError::DateOutOfRange);
+        let clients = BTreeMap::from([("K".to_owned(), build_client("Anna", 6000, PaymentTerms::DaysAfterIssue(14)))]);
+        for (session_date, issued_on) in [(NaiveDate::MAX, build_date(0)), (build_date(0), NaiveDate::MAX)] {
+            let sessions = BTreeSet::from([build_session(session_date, "K", 5)]);
+            let result = create_invoices(&sessions, &clients, &build_practice(), issued_on, 1, None);
+            assert_eq!(result, Err(InvoicingError::DateOutOfRange));
         }
     }
 }

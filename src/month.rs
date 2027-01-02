@@ -23,6 +23,15 @@ impl InvoiceMonth {
         Some(first..=last)
     }
 
+    pub fn get_first_of_calendar_month(self) -> NaiveDate {
+        self.first_of_calendar_month
+    }
+
+    /// Returns the last day of the calendar month, which can be after the last Sunday.
+    pub fn find_end_of_calendar_month(self) -> Option<NaiveDate> {
+        self.first_of_calendar_month.checked_add_months(chrono::Months::new(1))?.pred_opt()
+    }
+
     /// Writes the month for people, such as `September 2026`.
     pub fn format_long(self) -> String {
         self.first_of_calendar_month.format("%B %Y").to_string()
