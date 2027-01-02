@@ -1,39 +1,10 @@
-# Python
-.venv/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.ruff_cache/
-.coverage
-htmlcov/
+/target
 
-# Local data — never commit vaults or their backups
-data/*.bpv
-data/*.bpv.bak
-data/vaults/
-data/*.tmp
-data/google/
-data/demo/
-outbox/
-.env
-
-# Secrets / local config (OAuth credentials, tokens, hosted user hashes)
-config/
-deploy/authelia/users.yml
-
-# Bundled binaries / archives (install typst or set TYPST_PATH)
-typst-bin/
-typst.zip
-
-# Local intake form artifacts
-data/Intake-Form*.pdf
-
-# Scratch / debug scripts
-debug_fetch.py
-extract.py
-make_form.py
-make_form2.py
-test_empty.py
-test_fetch2.py
-intake_text.txt
-_test_invoice.pdf
+# Practice data never belongs in the repository
+/data/
+/notes/
+/out/
+*.db
+*.db-*
+*.eml
+*.pdf
